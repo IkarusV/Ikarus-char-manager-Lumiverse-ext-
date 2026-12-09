@@ -27,16 +27,33 @@ export interface FolderNode {
 export interface FolderStyle {
   icon?: string
   color?: string
-  /** A data URL for the folder's own logo, drawn behind its row. */
+  /** A data URL for the folder's own banner, drawn behind its row. */
   image?: string
-  /** How strongly that logo shows, 0.05–1. Defaults to `DEFAULT_FACE_OPACITY`. */
+  /** How strongly that banner shows, 0.05–1. Defaults to `DEFAULT_FACE_OPACITY`. */
   opacity?: number
+  /**
+   * Where the banner focuses, as fractions of the image (0–1).
+   *
+   * Same idea as a profile picture: upload a full character shot and move the
+   * focus up to the face, then zoom in until the row is filled to taste.
+   */
+  focusX?: number
+  focusY?: number
+  zoom?: number
+  /** A separate square-ish icon image, shown where the glyph would sit. */
+  iconImage?: string
 }
 
-/** How visible a folder's uploaded logo is until someone changes the slider. */
+/** How visible a folder's uploaded banner is until someone changes the slider. */
 export const DEFAULT_FACE_OPACITY = 0.35
 export const FACE_OPACITY_MIN = 0.05
 export const FACE_OPACITY_MAX = 1
+/** Banner zoom: 1 is "cover the row", 3 is a tight crop on the focus point. */
+export const FACE_ZOOM_MIN = 1
+export const FACE_ZOOM_MAX = 3
+/** Folder row height, as a multiplier of the default 30px row. */
+export const FOLDER_SCALE_MIN = 0.9
+export const FOLDER_SCALE_MAX = 3
 
 export interface PanelSettings {
   /** Extra folders that exist but hold nothing yet. */
@@ -82,6 +99,17 @@ export function joinPath(segments: string[]): string {
 
 export function normalizePath(name: string): string {
   return joinPath(segmentsOf(name))
+}
+
+/** A stored image, or '' when the value is not one. */
+function dataImage(value: unknown): string {
+  return typeof value === 'string' && value.startsWith('data:image/') ? value : ''
+}
+
+/** Clamp a 0–1 fraction, falling back when the value is not a number. */
+function fraction(value: unknown, fallback: number): number {
+  const n = Number(value)
+  return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : fallback
 }
 
 export function pathKey(name: string): string {
@@ -227,17 +255,23 @@ export function setStyle(
   if (!key) return next
   const icon = String(style.icon ?? '').trim().slice(0, 8)
   const color = String(style.color ?? '').trim().slice(0, 32)
-  const image = typeof style.image === 'string' && style.image.startsWith('data:image/') ? style.image : ''
+  const image = dataImage(style.image)
+  const iconImage = dataImage(style.iconImage)
   const rawOpacity = Number(style.opacity)
   const opacity = Number.isFinite(rawOpacity)
     ? Math.min(FACE_OPACITY_MAX, Math.max(FACE_OPACITY_MIN, rawOpacity))
     : DEFAULT_FACE_OPACITY
-  if (!icon && !color && !image) delete next[key]
+  const focusX = fraction(style.focusX, 0.5)
+  const focusY = fraction(style.focusY, 0.5)
+  const rawZoom = Number(style.zoom)
+  const zoom = Number.isFinite(rawZoom) ? Math.min(FACE_ZOOM_MAX, Math.max(FACE_ZOOM_MIN, rawZoom)) : FACE_ZOOM_MIN
+  if (!icon && !color && !image && !iconImage) delete next[key]
   else {
     next[key] = {
       ...(icon ? { icon } : {}),
       ...(color ? { color } : {}),
-      ...(image ? { image, opacity } : {}),
+      ...(image ? { image, opacity, focusX, focusY, zoom } : {}),
+      ...(iconImage ? { iconImage } : {}),
     }
   }
   return next
@@ -318,16 +352,22 @@ export function sanitizePanelSettings(raw: unknown): PanelSettings {
       const record = (value ?? {}) as Record<string, unknown>
       const icon = typeof record.icon === 'string' ? record.icon.trim().slice(0, 8) : ''
       const color = typeof record.color === 'string' ? record.color.trim().slice(0, 32) : ''
-      const image = typeof record.image === 'string' && record.image.startsWith('data:image/') ? record.image : ''
+      const image = dataImage(record.image)
+      const iconImage = dataImage(record.iconImage)
       const rawOpacity = Number(record.opacity)
       const opacity = Number.isFinite(rawOpacity)
         ? Math.min(FACE_OPACITY_MAX, Math.max(FACE_OPACITY_MIN, rawOpacity))
         : DEFAULT_FACE_OPACITY
-      if (key && (icon || color || image)) {
+      const rawZoom = Number(record.zoom)
+      const zoom = Number.isFinite(rawZoom) ? Math.min(FACE_ZOOM_MAX, Math.max(FACE_ZOOM_MIN, rawZoom)) : FACE_ZOOM_MIN
+      if (key && (icon || color || image || iconImage)) {
         styles[key.toLowerCase()] = {
           ...(icon ? { icon } : {}),
           ...(color ? { color } : {}),
-          ...(image ? { image, opacity } : {}),
+          ...(image
+            ? { image, opacity, focusX: fraction(record.focusX, 0.5), focusY: fraction(record.focusY, 0.5), zoom }
+            : {}),
+          ...(iconImage ? { iconImage } : {}),
         }
       }
     }

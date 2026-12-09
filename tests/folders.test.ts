@@ -305,6 +305,7 @@ function eq(name: string, got: unknown, want: unknown): void {
   const api = readFileSync(join(repo, 'src', 'api.ts'), 'utf8')
   const folders = readFileSync(join(repo, 'src', 'folders.ts'), 'utf8')
   const css = readFileSync(join(repo, 'src', 'styles.ts'), 'utf8')
+  const prefsSrc = readFileSync(join(repo, 'src', 'prefs.ts'), 'utf8')
   const page = readFileSync(join(repo, 'src', 'page.ts'), 'utf8')
   const frontend = readFileSync(join(repo, 'src', 'frontend.ts'), 'utf8')
 
@@ -360,9 +361,16 @@ function eq(name: string, got: unknown, want: unknown): void {
   // Folders can carry their own artwork behind the row, which is the visual
   // half of "make folders recognisable".
   check('a folder can store a logo image and its strength', /image\?: string/.test(folders) && /opacity\?: number/.test(folders))
-  check('an uploaded logo is downscaled before it is stored', /function shrinkImage/.test(panel) && /const max = 420/.test(panel))
+  check('an uploaded image is downscaled before it is stored', /function shrinkImage\(file: File, max = 900\)/.test(panel) && /const scale = Math\.min\(1, max \//.test(panel))
+  check('a banner gets a bigger encode than an inline icon', /shrinkImage\(chosen, 900\)/.test(panel) && /shrinkImage\(chosen, 128\)/.test(panel))
   check('the logo is drawn behind the row, not over the name', /function imageFace/.test(panel) && /\.icm-fface \{ position: absolute/.test(css))
   check('the style dialog previews the logo at the chosen strength', /Logo strength/.test(panel) && /type = 'range'/.test(panel))
+  // Discord-style reframing: the focus point is draggable and stored, so a
+  // character shot can be pushed up to the face and stay there.
+  check('the banner focus can be dragged and is persisted', /icm-crop/.test(panel) && /focusX/.test(folders) && /focusY/.test(folders))
+  check('the banner can be zoomed', /FACE_ZOOM_MAX/.test(folders) && /Zoom · /.test(panel))
+  check('the icon is separate from the banner', /iconImage/.test(folders) && /Upload an icon/.test(panel))
+  check('a folder row scales globally, text and glyph included', /folderScale/.test(prefsSrc) && /calc\(13px \* var\(--icm-fs\)\)/.test(css))
   check('opening a chat pushes the route and nudges the router', /PopStateEvent/.test(api))
   check('there is no second on/off switch to leave off', !/enabled:/.test(frontend))
   check('startup is reported, so a silent failure is visible', /Characters tab ready/.test(frontend))

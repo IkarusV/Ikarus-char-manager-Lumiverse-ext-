@@ -34,6 +34,14 @@ export interface Prefs {
   showPath: boolean
   perPage: number
   /**
+   * Folder row height, as a multiplier of the default row.
+   *
+   * At 1 a folder is a compact row. Past about 1.6 it becomes a real banner, so
+   * an uploaded logo has somewhere to live; the glyph, the name and the count
+   * all scale with it rather than staying tiny inside a big row.
+   */
+  folderScale: number
+  /**
    * Do not re-layout while the sidebar is being dragged.
    *
    * Chrome repaints the whole panel on every pixel of a drag, and with a few
@@ -58,11 +66,21 @@ export const DEFAULT_PREFS: Prefs = {
   searchScope: 'metadata',
   showPath: false,
   perPage: 200,
+  folderScale: 1,
   freezeWhileResizing: true,
 }
 
 export const CARD_SIZE_MIN = 72
 export const CARD_SIZE_MAX = 220
+export const FOLDER_SCALE_MIN = 0.9
+export const FOLDER_SCALE_MAX = 3
+
+/** A folder height multiplier, clamped and rounded to a tenth. */
+export function clampScale(value: unknown): number {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return DEFAULT_PREFS.folderScale
+  return Math.round(Math.min(FOLDER_SCALE_MAX, Math.max(FOLDER_SCALE_MIN, n)) * 10) / 10
+}
 
 export function sanitizePrefs(raw: unknown): Prefs {
   const src = (raw && typeof raw === 'object' ? raw : {}) as Partial<Prefs>
@@ -84,6 +102,7 @@ export function sanitizePrefs(raw: unknown): Prefs {
     searchScope: oneOf(src.searchScope, SEARCH_SCOPES, DEFAULT_PREFS.searchScope),
     showPath: typeof src.showPath === 'boolean' ? src.showPath : DEFAULT_PREFS.showPath,
     perPage: num(src.perPage, 24, 500, DEFAULT_PREFS.perPage),
+    folderScale: clampScale(src.folderScale),
     freezeWhileResizing:
       typeof src.freezeWhileResizing === 'boolean' ? src.freezeWhileResizing : DEFAULT_PREFS.freezeWhileResizing,
   }

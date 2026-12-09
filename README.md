@@ -13,7 +13,10 @@ Lumiverse gives every character exactly **one flat folder** string. This panel r
 - **One click per character** — inside a folder, press **New folder**, pick a suggested chip (its name comes from the tags of the cards around you) and Create. The folder is made *and* every matching card is filed into it in the same step. ☑ *Also move the matching cards into it*, on by default.
 - **Breadcrumb** — `All / Cartoon / winxClub`, click any level to jump.
 - **Per-folder style** — 🎨 icon and colour, ✎ rename or move the whole branch, 🗑 delete. Renaming a branch keeps every character's own subpath, and icons travel with it.
-- **Folders can have their own logo** — upload an image and it is drawn behind that folder's row, at whatever strength you pick with a slider. A Winx logo on `winxClub`, a crest on `Cartoon`: the row you are aiming for is the one you recognise. Images are downscaled to 420px before they are stored, so a folder can have real art without making the panel heavy.
+- **Folders can have their own banner** — upload an image and it is drawn behind that folder's row, at whatever strength you pick. A Winx logo on `winxClub`, a crest on `Cartoon`: the row you are aiming for is the one you recognise.
+- **Reframe the banner** — drag inside the preview to choose what the row shows, exactly like setting a profile picture, then use the zoom slider to tighten the crop. Push a character shot up until the face is in the row instead of a random slice of shoulder.
+- **A separate icon, if you want one** — upload a small icon image (or pick one of the built-in emoji) that sits beside the folder name. The banner is the backdrop; the icon is the badge.
+- **Global folder size** — one slider scales every folder row from 90% to 300%. Not just the box: the name, the count and the icon grow with it, so a tall folder is a banner with readable text rather than a big empty strip.
 - **Folder counts** — the number of characters at or below each folder, right on the row.
 - **Search the whole library** by name, folder, tags and creator, regardless of where you are standing.
 - **Tag filters** — include and exclude chips, plus favourites-only and a favourites star on every card.
@@ -84,6 +87,8 @@ Everything goes through Lumiverse's own session API (`/api/v1/…`, cookie auth,
 - `GET` / `PUT /settings/characterFolders` — the folder list, so folders you create here also appear in the native browser
 
 Folder order is alphabetical and numeric-aware (`Season 2` before `Season 10`), and path matching ignores case, as host folders do. The panel is themed entirely through the host's CSS variables, so custom themes carry over.
+
+Images you upload are downscaled before they are stored, banners to a 900px long edge and icons to 128px, so a folder can have real art without making saves heavy.
 
 ## License
 

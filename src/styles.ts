@@ -71,15 +71,17 @@ export const PANEL_CSS = `
 .icm-crumbs .icm-cur { color: var(--lumiverse-primary); font-weight: 600; }
 .icm-crumbnote { font-size: 11px; color: var(--lumiverse-text-muted,#999); }
 .icm-folderlist { display: flex; flex-direction: column; gap: 1px; flex: 0 0 auto; max-height: 34%; overflow-y: auto; }
-.icm-frow { position: relative; display: flex; align-items: center; gap: 2px; border-radius: var(--lumiverse-radius); }
+.icm-frow { --icm-fs: 1; --icm-fh: calc(34px * var(--icm-fs)); position: relative; display: flex; align-items: center; gap: 2px; border-radius: var(--lumiverse-radius); min-height: var(--icm-fh); }
 .icm-frow:hover { background: var(--lumiverse-fill); }
-/* A folder's uploaded logo, drawn behind its own row. Pointer-events off so the
+/* A folder's uploaded banner, drawn behind its own row. Pointer-events off so the
    row stays one clickable target; the wrapper's opacity is the strength slider. */
 .icm-fface { position: absolute; inset: 0; border-radius: var(--lumiverse-radius); overflow: hidden; pointer-events: none; }
-.icm-fface img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center; }
+.icm-fface img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center; will-change: transform; }
 .icm-frow > .icm-fopen, .icm-frow > .icm-facts { position: relative; }
-.icm-fopen { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 7px 8px; font: inherit; font-size: 13px; text-align: left; cursor: pointer; color: inherit; background: none; border: 0; }
-.icm-fopen svg { color: var(--lumiverse-text-muted,#999); flex: 0 0 auto; }
+.icm-fopen { flex: 1; min-width: 0; display: flex; align-items: center; gap: calc(8px * var(--icm-fs)); padding: calc(7px * var(--icm-fs)) 8px; font: inherit; font-size: calc(13px * var(--icm-fs)); text-align: left; cursor: pointer; color: inherit; background: none; border: 0; }
+.icm-fopen svg { color: var(--lumiverse-text-muted,#999); flex: 0 0 auto; width: calc(14px * var(--icm-fs)); height: calc(14px * var(--icm-fs)); }
+.icm-ficon { width: calc(20px * var(--icm-fs)); height: calc(20px * var(--icm-fs)); flex: 0 0 auto; border-radius: 4px; object-fit: cover; }
+.icm-count { font-size: calc(11px * var(--icm-fs)); }
 .icm-fname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .icm-facts { display: flex; gap: 1px; padding-right: 4px; opacity: 0; }
 .icm-frow:hover .icm-facts { opacity: 1; }
@@ -141,7 +143,7 @@ export const PANEL_CSS = `
 
 /* ---- modal ---- */
 .icm-modalback { position: fixed; inset: 0; z-index: 2147483000; background: rgba(0,0,0,.5); display: flex; align-items: center; justify-content: center; padding: 20px; }
-.icm-modal { width: min(430px, 100%); max-height: 82vh; display: flex; flex-direction: column; gap: 9px; padding: 13px; box-sizing: border-box; background: var(--lumiverse-bg-elevated,#1c1c1f); border: 1px solid var(--lumiverse-border); border-radius: calc(var(--lumiverse-radius) + 2px); box-shadow: 0 16px 48px rgba(0,0,0,.55); }
+.icm-modal { width: min(430px, 100%); max-height: 82vh; overflow-y: auto; display: flex; flex-direction: column; gap: 9px; padding: 13px; box-sizing: border-box; background: var(--lumiverse-bg-elevated,#1c1c1f); border: 1px solid var(--lumiverse-border); border-radius: calc(var(--lumiverse-radius) + 2px); box-shadow: 0 16px 48px rgba(0,0,0,.55); }
 .icm-mtitle { font-weight: 600; font-size: 13px; }
 .icm-mlist { display: flex; flex-direction: column; overflow-y: auto; min-height: 120px; max-height: 44vh; border: 1px solid var(--lumiverse-border); border-radius: var(--lumiverse-radius); }
 .icm-mitem { padding: 6px 10px; font: inherit; font-size: 12px; text-align: left; cursor: pointer; color: inherit; background: none; border: 0; border-bottom: 1px solid var(--lumiverse-border); }
@@ -160,6 +162,15 @@ export const PANEL_CSS = `
 /* ---- folder icon picker ---- */
 .icm-fpreview { position: relative; display: flex; align-items: center; gap: 8px; padding: 6px 8px; min-height: 42px; border: 1px dashed var(--lumiverse-border); border-radius: var(--lumiverse-radius); overflow: hidden; }
 .icm-fpreviewrow { position: relative; display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+/* The reframe box: the banner at a readable size, with a crosshair for the
+   focus point. Drag to move it, the zoom slider to tighten the crop. */
+.icm-crop { position: relative; height: 132px; border: 1px solid var(--lumiverse-border); border-radius: var(--lumiverse-radius); overflow: hidden; cursor: grab; touch-action: none; background: var(--lumiverse-fill); }
+.icm-crop.icm-cropdrag { cursor: grabbing; }
+.icm-cropimg { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center; user-select: none; pointer-events: none; }
+.icm-cropline { position: absolute; pointer-events: none; background: var(--lumiverse-primary); opacity: .85; box-shadow: 0 0 0 1px rgba(0,0,0,.5); }
+.icm-cropline-x { left: 0; right: 0; height: 1px; }
+.icm-cropline-y { top: 0; bottom: 0; width: 1px; }
+.icm-crophint { position: absolute; left: 6px; bottom: 5px; padding: 1px 6px; font-size: 10px; border-radius: 999px; background: rgba(0,0,0,.55); color: #fff; pointer-events: none; }
 .icm-mlabel { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--lumiverse-text-muted,#999); }
 .icm-logorow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .icm-sliderrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

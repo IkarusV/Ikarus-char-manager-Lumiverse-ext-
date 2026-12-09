@@ -4,6 +4,8 @@ import {
   DEFAULT_FACE_OPACITY,
   FACE_OPACITY_MIN,
   FACE_OPACITY_MAX,
+  FACE_ZOOM_MIN,
+  FACE_ZOOM_MAX,
   flatten,
   homeFolder,
   isInside,
@@ -26,6 +28,9 @@ import {
 import {
   CARD_SIZE_MIN,
   CARD_SIZE_MAX,
+  FOLDER_SCALE_MIN,
+  FOLDER_SCALE_MAX,
+  clampScale,
   DEFAULT_PREFS,
   SORT_FIELDS,
   VIEW_MODES,
@@ -854,6 +859,7 @@ export function mountPanel(
   function newFolderRow(): HTMLElement {
     const here = state.folder ?? ''
     const row = el('div', 'icm-frow icm-fnewrow')
+    row.style.setProperty('--icm-fs', String(clampScale(state.prefs.folderScale)))
     const open = button('', 'icm-fopen')
     open.appendChild(icon(ICONS.plus, 14))
     const label = here ? 'New folder inside this one' : 'New folder'
@@ -867,18 +873,34 @@ export function mountPanel(
     const style = styleOf(state.settings.styles, node.path)
     const row = el('div', 'icm-frow')
     row.style.paddingLeft = `${Math.max(0, node.depth - 1) * 10}px`
+    // The global folder height. Everything inside is sized in `em` against this,
+    // so a tall folder is a banner with big art rather than a small row in a
+    // big box.
+    const scale = clampScale(state.prefs.folderScale)
+    row.style.setProperty('--icm-fs', String(scale))
 
     const open = button('', 'icm-fopen')
-    open.appendChild(icon(ICONS.folder, 14))
+    // An uploaded icon replaces the built-in folder glyph; otherwise the glyph,
+    // and the emoji picked in the dialog, are what you get.
+    if (style.iconImage) {
+      const mark = el('img', 'icm-ficon') as HTMLImageElement
+      mark.src = style.iconImage
+      mark.alt = ''
+      mark.loading = 'lazy'
+      mark.addEventListener('error', () => mark.replaceWith(icon(ICONS.folder, 14)))
+      open.appendChild(mark)
+    } else {
+      open.appendChild(icon(ICONS.folder, 14))
+    }
     const name = el('span', 'icm-fname', node.name)
     if (style.color) name.style.color = style.color
     if (style.icon) name.prepend(document.createTextNode(`${style.icon} `))
 
-    // The logo sits behind the row, so a folder can be recognised by its art.
-    // Opacity is the whole trick: the name and the count have to stay readable.
-    const faceStyle = styleOf(state.settings.styles, node.path)
-    const face = faceStyle.image
-      ? imageFace(faceStyle.image, faceStyle.opacity ?? DEFAULT_FACE_OPACITY)
+    // The banner sits behind the row. Focus and zoom are what make it useful:
+    // a full character shot can be pushed up to the face instead of showing a
+    // random slice of shoulder.
+    const face = style.image
+      ? imageFace(style)
       : null
     if (face) row.appendChild(face)
 
@@ -1489,6 +1511,33 @@ export function mountPanel(
         row.appendChild(slider)
         return row
       })(),
+      (() => {
+        const row = el('div', 'icm-setrow')
+        const text = el('div', 'icm-settext')
+        const label = el('span', undefined, 'Folder height')
+        const hint = el('span', 'icm-hint', `${Math.round(clampScale(state.prefs.folderScale) * 100)}%`)
+        text.append(label, hint)
+        row.appendChild(text)
+        const slider = el('input', 'icm-slider') as HTMLInputElement
+        slider.type = 'range'
+        slider.min = String(Math.round(FOLDER_SCALE_MIN * 100))
+        slider.max = String(Math.round(FOLDER_SCALE_MAX * 100))
+        slider.step = '5'
+        slider.value = String(Math.round(clampScale(state.prefs.folderScale) * 100))
+        slider.addEventListener('input', () => {
+          const next = clampScale(Number(slider.value) / 100)
+          hint.textContent = `${Math.round(next * 100)}%`
+          state.prefs = { ...state.prefs, folderScale: next }
+          // Live, so a tall banner can be judged while dragging rather than
+          // after letting go. Only the rows change, never the grid.
+          for (const node of root.querySelectorAll<HTMLElement>('.icm-frow')) {
+            node.style.setProperty('--icm-fs', String(next))
+          }
+        })
+        slider.addEventListener('change', () => savePrefs({ folderScale: state.prefs.folderScale }))
+        row.appendChild(slider)
+        return row
+      })(),
     )
 
     group(
@@ -1722,62 +1771,148 @@ export function mountPanel(
     paintKeepingScroll()
   }
 
-  /** A folder's uploaded logo, drawn behind its row at the chosen strength. */
-  function imageFace(dataUrl: string, opacity: number): HTMLElement {
+  /**
+   * A folder's banner, drawn behind its row.
+   *
+   * `object-position` plus `transform: scale()` is the Discord profile-picture
+   * idea: the focus point says which part of the art to keep, the zoom says how
+   * tight. Both stay in the style data so the row looks the same every reload.
+   */
+  function imageFace(style: FolderStyle): HTMLElement {
     const face = el('div', 'icm-fface')
     const img = el('img') as HTMLImageElement
-    img.src = dataUrl
+    img.src = style.image ?? ''
     img.alt = ''
     img.loading = 'lazy'
     img.addEventListener('error', () => face.remove())
-    face.style.opacity = String(Math.min(1, Math.max(0.05, opacity)))
+    const x = Math.round((style.focusX ?? 0.5) * 100)
+    const y = Math.round((style.focusY ?? 0.5) * 100)
+    img.style.objectPosition = `${x}% ${y}%`
+    // Scaling from the focus point keeps the chosen area centred while zooming.
+    img.style.transformOrigin = `${x}% ${y}%`
+    img.style.transform = `scale(${Math.max(1, style.zoom ?? 1)})`
+    face.style.opacity = String(Math.min(1, Math.max(0.05, style.opacity ?? DEFAULT_FACE_OPACITY)))
     face.appendChild(img)
     return face
   }
 
-  /** A folder's look: a glyph, a colour, and optionally its own logo image. */
+  /** A folder's look: a banner (with focus and zoom), an icon, and a colour. */
   function pickIconAndColour(path: string, current: FolderStyle): Promise<FolderStyle | null> {
-    const iconNow = current.icon ?? ''
-    const colourNow = current.color ?? ''
-    const imageNow = current.image ?? ''
-    const opacityNow = current.opacity ?? DEFAULT_FACE_OPACITY
+    const leaf = path.split('/').filter(Boolean).pop() ?? path
     return new Promise((resolve) => {
       const back = el('div', 'icm-modalback')
       const box = el('div', 'icm-modal')
-      box.appendChild(el('div', 'icm-mtitle', `Folder look · ${path.split('/').filter(Boolean).pop() ?? path}`))
+      box.appendChild(el('div', 'icm-mtitle', `Folder look · ${leaf}`))
 
-      // A live row, so the strength slider shows exactly what the sidebar will.
+      let chosenIcon = current.icon ?? ''
+      let chosenColour = current.color ?? ''
+      let chosenImage = current.image ?? ''
+      let chosenOpacity = current.opacity ?? DEFAULT_FACE_OPACITY
+      let chosenIconImage = current.iconImage ?? ''
+      let focusX = current.focusX ?? 0.5
+      let focusY = current.focusY ?? 0.5
+      let zoom = current.zoom ?? FACE_ZOOM_MIN
+
+      /**
+       * The reframe area.
+       *
+       * A tall box showing the banner exactly as the row would show it, so the
+       * focus point and zoom can be judged on something big enough to see. Drag
+       * anywhere in it to move the focus, which is the whole point: pushing a
+       * character shot up until the face is in the row.
+       */
+      const frame = el('div', 'icm-crop')
+      const cropImg = el('img', 'icm-cropimg') as HTMLImageElement
+      cropImg.alt = ''
+      cropImg.draggable = false
+      const crossX = el('div', 'icm-cropline icm-cropline-x')
+      const crossY = el('div', 'icm-cropline icm-cropline-y')
+      const hint = el('div', 'icm-crophint', 'Drag to move the focus')
+      frame.append(cropImg, crossX, crossY, hint)
+      box.appendChild(frame)
+
+      // A live row, exactly what the sidebar will paint.
       const preview = el('div', 'icm-fpreview')
       const face = el('div', 'icm-fface')
       const faceImg = el('img') as HTMLImageElement
       faceImg.alt = ''
       face.appendChild(faceImg)
       const inner = el('div', 'icm-fpreviewrow')
-      const glyph = el('span', 'icm-fpreviewicon', iconNow || '📁')
-      inner.append(glyph, el('span', 'icm-fpreviewname', path.split('/').filter(Boolean).pop() ?? 'Folder'), el('span', 'icm-count', '12'))
+      const glyph = el('span', 'icm-fpreviewicon', chosenIcon || '📁')
+      const iconMark = el('img', 'icm-ficon') as HTMLImageElement
+      iconMark.alt = ''
+      inner.append(glyph, el('span', 'icm-fpreviewname', leaf), el('span', 'icm-count', '12'))
       preview.append(face, inner)
       box.appendChild(preview)
 
-      let chosenIcon = iconNow
-      let chosenColour = colourNow
-      let chosenImage = imageNow
-      let chosenOpacity = opacityNow
+      const paintCrop = (): void => {
+        const has = Boolean(chosenImage)
+        frame.style.display = has ? '' : 'none'
+        if (!has) return
+        const x = Math.round(focusX * 100)
+        const y = Math.round(focusY * 100)
+        cropImg.src = chosenImage
+        cropImg.style.objectPosition = `${x}% ${y}%`
+        cropImg.style.transformOrigin = `${x}% ${y}%`
+        cropImg.style.transform = `scale(${zoom})`
+        crossX.style.top = `${y}%`
+        crossY.style.left = `${x}%`
+      }
 
-      const drawFace = (): void => {
+      const paintPreview = (): void => {
         if (chosenImage) {
           faceImg.src = chosenImage
           face.style.display = ''
           face.style.opacity = String(chosenOpacity)
+          const x = Math.round(focusX * 100)
+          const y = Math.round(focusY * 100)
+          faceImg.style.objectPosition = `${x}% ${y}%`
+          faceImg.style.transformOrigin = `${x}% ${y}%`
+          faceImg.style.transform = `scale(${zoom})`
         } else {
           face.style.display = 'none'
           faceImg.removeAttribute('src')
         }
+        if (chosenIconImage) {
+          iconMark.src = chosenIconImage
+          iconMark.style.display = ''
+          glyph.style.display = 'none'
+        } else {
+          iconMark.style.display = 'none'
+          glyph.style.display = ''
+          glyph.textContent = chosenIcon || '📁'
+        }
       }
-      drawFace()
-      preview.style.color = colourNow
+      paintCrop()
+      paintPreview()
+      preview.style.color = chosenColour
 
-      // ---- the logo ----
-      box.appendChild(el('div', 'icm-mlabel', 'Logo'))
+      // ---- dragging the focus ----
+      const moveFocus = (clientX: number, clientY: number): void => {
+        const rect = frame.getBoundingClientRect()
+        if (!rect.width || !rect.height) return
+        focusX = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
+        focusY = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height))
+        paintCrop()
+        paintPreview()
+      }
+      frame.addEventListener('pointerdown', (event) => {
+        if (!chosenImage) return
+        event.preventDefault()
+        frame.setPointerCapture(event.pointerId)
+        frame.classList.add('icm-cropdrag')
+        moveFocus(event.clientX, event.clientY)
+      })
+      frame.addEventListener('pointermove', (event) => {
+        if (!frame.classList.contains('icm-cropdrag')) return
+        moveFocus(event.clientX, event.clientY)
+      })
+      const stopDrag = (): void => frame.classList.remove('icm-cropdrag')
+      frame.addEventListener('pointerup', stopDrag)
+      frame.addEventListener('pointercancel', stopDrag)
+
+      // ---- the banner ----
+      box.appendChild(el('div', 'icm-mlabel', 'Folder banner'))
       const logoRow = el('div', 'icm-logorow')
       const pick = button('Upload an image', 'icm-btn')
       const file = el('input') as HTMLInputElement
@@ -1789,12 +1924,14 @@ export function mountPanel(
         const chosen = file.files?.[0]
         if (!chosen) return
         pick.textContent = 'Reading…'
-        void shrinkImage(chosen)
+        void shrinkImage(chosen, 900)
           .then((dataUrl) => {
             chosenImage = dataUrl
             drop.disabled = false
-            slider.disabled = false
-            drawFace()
+            strength.disabled = false
+            zoomInput.disabled = false
+            paintCrop()
+            paintPreview()
             pick.textContent = 'Change image'
           })
           .catch(() => {
@@ -1807,42 +1944,106 @@ export function mountPanel(
         chosenImage = ''
         file.value = ''
         drop.disabled = true
-        slider.disabled = true
+        strength.disabled = true
+        zoomInput.disabled = true
         pick.textContent = 'Upload an image'
-        drawFace()
+        paintCrop()
+        paintPreview()
       })
       logoRow.append(pick, drop, file)
       box.appendChild(logoRow)
 
       const strengthLabel = el('span', 'icm-hint', `Logo strength · ${Math.round(chosenOpacity * 100)}%`)
-      const slider = el('input') as HTMLInputElement
-      slider.type = 'range'
-      slider.min = String(Math.round(FACE_OPACITY_MIN * 100))
-      slider.max = String(Math.round(FACE_OPACITY_MAX * 100))
-      slider.step = '1'
-      slider.value = String(Math.round(chosenOpacity * 100))
-      slider.disabled = !chosenImage
-      slider.addEventListener('input', () => {
-        chosenOpacity = Number(slider.value) / 100
-        strengthLabel.textContent = `Logo strength · ${slider.value}%`
+      const strength = el('input') as HTMLInputElement
+      strength.type = 'range'
+      strength.min = String(Math.round(FACE_OPACITY_MIN * 100))
+      strength.max = String(Math.round(FACE_OPACITY_MAX * 100))
+      strength.step = '1'
+      strength.value = String(Math.round(chosenOpacity * 100))
+      strength.disabled = !chosenImage
+      strength.addEventListener('input', () => {
+        chosenOpacity = Number(strength.value) / 100
+        strengthLabel.textContent = `Logo strength · ${strength.value}%`
         face.style.opacity = String(chosenOpacity)
       })
       const strengthRow = el('div', 'icm-sliderrow')
       strengthRow.append(strengthLabel)
       box.appendChild(strengthRow)
-      box.appendChild(slider)
+      box.appendChild(strength)
+
+      const zoomLabel = el('span', 'icm-hint', `Zoom · ${zoom.toFixed(1)}×`)
+      const zoomInput = el('input') as HTMLInputElement
+      zoomInput.type = 'range'
+      zoomInput.min = String(FACE_ZOOM_MIN)
+      zoomInput.max = String(FACE_ZOOM_MAX)
+      zoomInput.step = '0.1'
+      zoomInput.value = String(zoom)
+      zoomInput.disabled = !chosenImage
+      zoomInput.addEventListener('input', () => {
+        zoom = Number(zoomInput.value)
+        zoomLabel.textContent = `Zoom · ${zoom.toFixed(1)}×`
+        paintCrop()
+        paintPreview()
+      })
+      const zoomRow = el('div', 'icm-sliderrow')
+      zoomRow.append(zoomLabel)
+      box.appendChild(zoomRow)
+      box.appendChild(zoomInput)
+
+      // ---- the icon ----
+      box.appendChild(el('div', 'icm-mlabel', 'Icon image'))
+      const iconRow = el('div', 'icm-logorow')
+      const pickIcon = button('Upload an icon', 'icm-btn')
+      const iconFile = el('input') as HTMLInputElement
+      iconFile.type = 'file'
+      iconFile.accept = 'image/*'
+      iconFile.style.display = 'none'
+      pickIcon.addEventListener('click', () => iconFile.click())
+      iconFile.addEventListener('change', () => {
+        const chosen = iconFile.files?.[0]
+        if (!chosen) return
+        pickIcon.textContent = 'Reading…'
+        // Square-ish and small: this sits inline with the folder name, so it is
+        // a badge, not a banner.
+        void shrinkImage(chosen, 128)
+          .then((dataUrl) => {
+            chosenIconImage = dataUrl
+            dropIcon.disabled = false
+            paintPreview()
+            pickIcon.textContent = 'Change icon'
+          })
+          .catch(() => {
+            pickIcon.textContent = 'Upload an icon'
+          })
+      })
+      const dropIcon = button('Remove icon', 'icm-btn')
+      dropIcon.disabled = !chosenIconImage
+      dropIcon.addEventListener('click', () => {
+        chosenIconImage = ''
+        iconFile.value = ''
+        dropIcon.disabled = true
+        pickIcon.textContent = 'Upload an icon'
+        paintPreview()
+      })
+      iconRow.append(pickIcon, dropIcon, iconFile)
+      box.appendChild(iconRow)
 
       // ---- the glyph ----
-      box.appendChild(el('div', 'icm-mlabel', 'Icon'))
+      box.appendChild(el('div', 'icm-mlabel', 'Or pick an icon'))
       const grid = el('div', 'icm-glyphgrid')
       const choices = ['📁', '📂', '🎬', '🎮', '📺', '🎨', '📚', '👤', '💬', '⭐', '❤️', '🔥', '🌙', '🧚', '🗡️', '🏰', '🌸', '🎧', '🧪', '🌍', '💀', '✨']
       for (const glyphText of choices) {
         const node = button(glyphText, `icm-glyph${chosenIcon === glyphText ? ' on' : ''}`)
         node.addEventListener('click', () => {
           chosenIcon = chosenIcon === glyphText ? '' : glyphText
+          // Choosing a glyph is a statement that the glyph is the icon.
+          chosenIconImage = ''
+          dropIcon.disabled = true
+          pickIcon.textContent = 'Upload an icon'
           glyph.textContent = chosenIcon || '📁'
           for (const sibling of grid.children) sibling.classList.remove('on')
           if (chosenIcon) node.classList.add('on')
+          paintPreview()
         })
         grid.appendChild(node)
       }
@@ -1870,10 +2071,12 @@ export function mountPanel(
       const manual = el('input', 'icm-search') as HTMLInputElement
       manual.placeholder = 'Or type an emoji'
       manual.dataset.icmFocus = 'style-icon'
-      manual.value = iconNow
+      manual.value = chosenIcon
       manual.addEventListener('input', () => {
         chosenIcon = manual.value.trim().slice(0, 8)
-        glyph.textContent = chosenIcon || '📁'
+        chosenIconImage = ''
+        dropIcon.disabled = true
+        paintPreview()
       })
       box.appendChild(manual)
 
@@ -1884,7 +2087,8 @@ export function mountPanel(
         resolve({
           icon: chosenIcon,
           color: chosenColour,
-          ...(chosenImage ? { image: chosenImage, opacity: chosenOpacity } : {}),
+          ...(chosenImage ? { image: chosenImage, opacity: chosenOpacity, focusX, focusY, zoom } : {}),
+          ...(chosenIconImage ? { iconImage: chosenIconImage } : {}),
         })
       })
       foot.appendChild(save)
@@ -1917,12 +2121,13 @@ export function mountPanel(
   /**
    * Downscale an uploaded image and hand it back as a data URL.
    *
-   * A folder logo is stored in this extension's settings, which is rewritten as
-   * one JSON object on every save. Keeping the long edge at 420px means a folder
-   * can have real art without making those writes heavy, and the sidebar never
-   * has to decode a multi-megabyte screenshot.
+   * Images are stored in this extension's settings, which is rewritten as one
+   * JSON object on every save, so the size matters twice over: a 4 MB screenshot
+   * would bloat every write and the sidebar would have to decode it on paint.
+   * Banners keep a 900px long edge (they are drawn up to ~60px tall, but a tall
+   * folder zooms into them), icons 128px.
    */
-  function shrinkImage(file: File): Promise<string> {
+  function shrinkImage(file: File, max = 900): Promise<string> {
     return new Promise((resolve, reject) => {
       const reader = new FileReader()
       reader.onerror = () => reject(new Error('unreadable image'))
@@ -1931,7 +2136,6 @@ export function mountPanel(
         const img = new Image()
         img.onerror = () => reject(new Error('not an image'))
         img.onload = () => {
-          const max = 420
           const scale = Math.min(1, max / Math.max(img.width || 1, img.height || 1))
           const width = Math.max(1, Math.round((img.width || max) * scale))
           const height = Math.max(1, Math.round((img.height || max) * scale))
@@ -1944,7 +2148,7 @@ export function mountPanel(
             return
           }
           ctx.drawImage(img, 0, 0, width, height)
-          // WebP keeps a transparent logo crisp at a fraction of the size, and
+          // WebP keeps a transparent icon crisp at a fraction of the size, and
           // any browser without it silently falls back to the original bytes.
           const webp = canvas.toDataURL('image/webp', 0.85)
           resolve(webp.startsWith('data:image/webp') ? webp : source)
