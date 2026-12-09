@@ -76,7 +76,7 @@ Everything the panel shows is yours to turn off: names, tags, folder path, avata
 
 ## How it works
 
-Everything goes through Lumiverse's own session API (`/api/v1/…`, cookie auth, same origin) — the same calls the character editor makes:
+Everything goes through Lumiverse's own session API (`/api/v1/…`, cookie auth, same origin) the same calls the character editor makes:
 
 - `GET /characters?limit&offset` — the library
 - `PUT /characters/:id { folder }` — file a character, then read it back to verify
