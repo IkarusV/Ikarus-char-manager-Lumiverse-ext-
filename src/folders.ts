@@ -27,7 +27,16 @@ export interface FolderNode {
 export interface FolderStyle {
   icon?: string
   color?: string
+  /** A data URL for the folder's own logo, drawn behind its row. */
+  image?: string
+  /** How strongly that logo shows, 0.05–1. Defaults to `DEFAULT_FACE_OPACITY`. */
+  opacity?: number
 }
+
+/** How visible a folder's uploaded logo is until someone changes the slider. */
+export const DEFAULT_FACE_OPACITY = 0.35
+export const FACE_OPACITY_MIN = 0.05
+export const FACE_OPACITY_MAX = 1
 
 export interface PanelSettings {
   /** Extra folders that exist but hold nothing yet. */
@@ -218,8 +227,19 @@ export function setStyle(
   if (!key) return next
   const icon = String(style.icon ?? '').trim().slice(0, 8)
   const color = String(style.color ?? '').trim().slice(0, 32)
-  if (!icon && !color) delete next[key]
-  else next[key] = { ...(icon ? { icon } : {}), ...(color ? { color } : {}) }
+  const image = typeof style.image === 'string' && style.image.startsWith('data:image/') ? style.image : ''
+  const rawOpacity = Number(style.opacity)
+  const opacity = Number.isFinite(rawOpacity)
+    ? Math.min(FACE_OPACITY_MAX, Math.max(FACE_OPACITY_MIN, rawOpacity))
+    : DEFAULT_FACE_OPACITY
+  if (!icon && !color && !image) delete next[key]
+  else {
+    next[key] = {
+      ...(icon ? { icon } : {}),
+      ...(color ? { color } : {}),
+      ...(image ? { image, opacity } : {}),
+    }
+  }
   return next
 }
 
@@ -298,7 +318,18 @@ export function sanitizePanelSettings(raw: unknown): PanelSettings {
       const record = (value ?? {}) as Record<string, unknown>
       const icon = typeof record.icon === 'string' ? record.icon.trim().slice(0, 8) : ''
       const color = typeof record.color === 'string' ? record.color.trim().slice(0, 32) : ''
-      if (key && (icon || color)) styles[key.toLowerCase()] = { ...(icon ? { icon } : {}), ...(color ? { color } : {}) }
+      const image = typeof record.image === 'string' && record.image.startsWith('data:image/') ? record.image : ''
+      const rawOpacity = Number(record.opacity)
+      const opacity = Number.isFinite(rawOpacity)
+        ? Math.min(FACE_OPACITY_MAX, Math.max(FACE_OPACITY_MIN, rawOpacity))
+        : DEFAULT_FACE_OPACITY
+      if (key && (icon || color || image)) {
+        styles[key.toLowerCase()] = {
+          ...(icon ? { icon } : {}),
+          ...(color ? { color } : {}),
+          ...(image ? { image, opacity } : {}),
+        }
+      }
     }
   }
   const strings = (value: unknown): string[] =>

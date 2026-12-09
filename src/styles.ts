@@ -71,8 +71,13 @@ export const PANEL_CSS = `
 .icm-crumbs .icm-cur { color: var(--lumiverse-primary); font-weight: 600; }
 .icm-crumbnote { font-size: 11px; color: var(--lumiverse-text-muted,#999); }
 .icm-folderlist { display: flex; flex-direction: column; gap: 1px; flex: 0 0 auto; max-height: 34%; overflow-y: auto; }
-.icm-frow { display: flex; align-items: center; gap: 2px; border-radius: var(--lumiverse-radius); }
+.icm-frow { position: relative; display: flex; align-items: center; gap: 2px; border-radius: var(--lumiverse-radius); }
 .icm-frow:hover { background: var(--lumiverse-fill); }
+/* A folder's uploaded logo, drawn behind its own row. Pointer-events off so the
+   row stays one clickable target; the wrapper's opacity is the strength slider. */
+.icm-fface { position: absolute; inset: 0; border-radius: var(--lumiverse-radius); overflow: hidden; pointer-events: none; }
+.icm-fface img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center; }
+.icm-frow > .icm-fopen, .icm-frow > .icm-facts { position: relative; }
 .icm-fopen { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 7px 8px; font: inherit; font-size: 13px; text-align: left; cursor: pointer; color: inherit; background: none; border: 0; }
 .icm-fopen svg { color: var(--lumiverse-text-muted,#999); flex: 0 0 auto; }
 .icm-fname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
@@ -153,7 +158,12 @@ export const PANEL_CSS = `
 .icm-danger-solid:hover { background: #c94446; border-color: #c94446; }
 
 /* ---- folder icon picker ---- */
-.icm-fpreview { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px dashed var(--lumiverse-border); border-radius: var(--lumiverse-radius); }
+.icm-fpreview { position: relative; display: flex; align-items: center; gap: 8px; padding: 6px 8px; min-height: 42px; border: 1px dashed var(--lumiverse-border); border-radius: var(--lumiverse-radius); overflow: hidden; }
+.icm-fpreviewrow { position: relative; display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.icm-mlabel { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--lumiverse-text-muted,#999); }
+.icm-logorow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.icm-sliderrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.icm-modal input[type="range"] { width: 100%; accent-color: var(--lumiverse-primary); }
 .icm-fpreviewicon { font-size: 20px; }
 .icm-fpreviewname { font-weight: 600; }
 .icm-glyphgrid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }

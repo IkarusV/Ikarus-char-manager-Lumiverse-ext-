@@ -1,6 +1,9 @@
 import {
   buildTree,
   DEFAULT_PANEL_SETTINGS,
+  DEFAULT_FACE_OPACITY,
+  FACE_OPACITY_MIN,
+  FACE_OPACITY_MAX,
   flatten,
   homeFolder,
   isInside,
@@ -17,6 +20,7 @@ import {
   trailFor,
   UNSORTED,
   type FolderNode,
+  type FolderStyle,
   type PanelSettings,
 } from './folders'
 import {
@@ -869,6 +873,15 @@ export function mountPanel(
     const name = el('span', 'icm-fname', node.name)
     if (style.color) name.style.color = style.color
     if (style.icon) name.prepend(document.createTextNode(`${style.icon} `))
+
+    // The logo sits behind the row, so a folder can be recognised by its art.
+    // Opacity is the whole trick: the name and the count have to stay readable.
+    const faceStyle = styleOf(state.settings.styles, node.path)
+    const face = faceStyle.image
+      ? imageFace(faceStyle.image, faceStyle.opacity ?? DEFAULT_FACE_OPACITY)
+      : null
+    if (face) row.appendChild(face)
+
     open.append(name, el('span', 'icm-count', String(node.total)))
     open.addEventListener('click', () => {
       state.folder = node.path
@@ -921,6 +934,7 @@ export function mountPanel(
     const list = el('div', 'icm-list')
     for (const character of characters) {
       const row = el('div', 'icm-lrow')
+      row.dataset.icmId = character.id
       if (state.selection.has(character.id)) row.classList.add('icm-sel')
       if (state.prefs.showAvatars) {
         const thumb = el('div', 'icm-lthumb')
@@ -957,6 +971,7 @@ export function mountPanel(
     // `icm-view-*`, never `icm-grid`/`icm-list`: those are the container classes
     // and a card carrying one inherits its grid display and own scrollbox.
     const node = el('div', `icm-card icm-view-${state.prefs.view}`)
+    node.dataset.icmId = character.id
     if (state.selection.has(character.id)) node.classList.add('icm-sel')
     const info = state.chats.get(character.id)
 
@@ -1068,19 +1083,21 @@ export function mountPanel(
     const all = button('Select all', 'icm-btn')
     all.addEventListener('click', () => {
       for (const character of visible()) state.selection.add(character.id)
-      paint()
+      applySelectionToDom()
     })
     bar.appendChild(all)
 
     const none = button('Clear', 'icm-btn')
+    none.dataset.icmClear = '1'
     none.disabled = !count
     none.addEventListener('click', () => {
       state.selection.clear()
-      paint()
+      applySelectionToDom()
     })
     bar.appendChild(none)
 
     const move = button('Move…', 'icm-btn icm-primary')
+    move.dataset.icmMove = '1'
     move.disabled = !count
     move.addEventListener('click', () => moveCharacters([...state.selection]))
     bar.appendChild(move)
@@ -1095,10 +1112,66 @@ export function mountPanel(
     root.appendChild(bar)
   }
 
+  /**
+   * Repaint while keeping the two scroll positions the panel owns.
+   *
+   * `paint()` rebuilds the DOM, and the scrollers are our own elements
+   * (`.icm-grid`, `.icm-list`, `.icm-folderlist`, `.icm-settings`), so every
+   * rebuild snapped them back to the top. That made picking cards one at a time
+   * painful: each tick jumped you to the start of the library.
+   */
+  const SCROLLERS = '.icm-grid, .icm-list, .icm-folderlist, .icm-settings'
+
+  function paintKeepingScroll(): void {
+    const before = new Map<Element, number>()
+    for (const node of root.querySelectorAll(SCROLLERS)) before.set(node, node.scrollTop)
+    paint()
+    // Restore on the next frame, not immediately: cards use
+    // `content-visibility: auto`, so right after the rebuild the scroller still
+    // reports a tiny scrollHeight and assigning scrollTop gets clamped to 0.
+    // One frame later the grid has its real height and the value sticks.
+    const restore = (): void => {
+      for (const node of root.querySelectorAll(SCROLLERS)) {
+        const was = before.get(node)
+        if (was) node.scrollTop = was
+      }
+    }
+    requestAnimationFrame(() => {
+      restore()
+      requestAnimationFrame(restore)
+    })
+  }
+
+  /**
+   * Show the current selection on the cards already in the DOM.
+   *
+   * Deliberately no repaint: a tick is a class and a counter, and rebuilding the
+   * grid for it threw the scroll position away every single click. The old
+   * restore-on-next-frame trick also failed whenever the tab was not visible,
+   * because browsers throttle animation frames.
+   */
+  function applySelectionToDom(): void {
+    for (const node of root.querySelectorAll<HTMLElement>('.icm-card, .icm-lrow')) {
+      const id = node.dataset.icmId
+      if (!id) continue
+      const on = state.selection.has(id)
+      node.classList.toggle('icm-sel', on)
+      const tick = node.querySelector('.icm-tick')
+      if (tick) tick.textContent = on ? 'V' : ''
+    }
+    const count = state.selection.size
+    const label = root.querySelector('.icm-batchcount')
+    if (label) label.textContent = count ? `${count} selected` : 'Tap characters to select'
+    const clear = root.querySelector<HTMLButtonElement>('[data-icm-clear]')
+    if (clear) clear.disabled = !count
+    const move = root.querySelector<HTMLButtonElement>('[data-icm-move]')
+    if (move) move.disabled = !count
+  }
+
   function toggleSelect(id: string): void {
     if (state.selection.has(id)) state.selection.delete(id)
     else state.selection.add(id)
-    paint()
+    applySelectionToDom()
   }
 
   // ------------------------------------------------------------ the menus ----
@@ -1642,29 +1715,127 @@ export function mountPanel(
 
   async function editFolderStyle(path: string): Promise<void> {
     const current = styleOf(state.settings.styles, path)
-    const pick = await pickIconAndColour(current.icon ?? '', current.color ?? '')
+    const pick = await pickIconAndColour(path, current)
     if (!pick) return
     state.settings.styles = setStyle(state.settings.styles, path, pick)
     saveSettings({ styles: state.settings.styles })
-    paint()
+    paintKeepingScroll()
   }
 
-  /** A small icon/colour dialog: a palette of glyphs beats typing an emoji. */
-  function pickIconAndColour(iconNow: string, colourNow: string): Promise<{ icon: string; color: string } | null> {
+  /** A folder's uploaded logo, drawn behind its row at the chosen strength. */
+  function imageFace(dataUrl: string, opacity: number): HTMLElement {
+    const face = el('div', 'icm-fface')
+    const img = el('img') as HTMLImageElement
+    img.src = dataUrl
+    img.alt = ''
+    img.loading = 'lazy'
+    img.addEventListener('error', () => face.remove())
+    face.style.opacity = String(Math.min(1, Math.max(0.05, opacity)))
+    face.appendChild(img)
+    return face
+  }
+
+  /** A folder's look: a glyph, a colour, and optionally its own logo image. */
+  function pickIconAndColour(path: string, current: FolderStyle): Promise<FolderStyle | null> {
+    const iconNow = current.icon ?? ''
+    const colourNow = current.color ?? ''
+    const imageNow = current.image ?? ''
+    const opacityNow = current.opacity ?? DEFAULT_FACE_OPACITY
     return new Promise((resolve) => {
       const back = el('div', 'icm-modalback')
       const box = el('div', 'icm-modal')
-      box.appendChild(el('div', 'icm-mtitle', 'Folder icon and colour'))
+      box.appendChild(el('div', 'icm-mtitle', `Folder look · ${path.split('/').filter(Boolean).pop() ?? path}`))
 
+      // A live row, so the strength slider shows exactly what the sidebar will.
       const preview = el('div', 'icm-fpreview')
+      const face = el('div', 'icm-fface')
+      const faceImg = el('img') as HTMLImageElement
+      faceImg.alt = ''
+      face.appendChild(faceImg)
+      const inner = el('div', 'icm-fpreviewrow')
       const glyph = el('span', 'icm-fpreviewicon', iconNow || '📁')
-      preview.append(glyph, el('span', 'icm-fpreviewname', 'Preview'))
+      inner.append(glyph, el('span', 'icm-fpreviewname', path.split('/').filter(Boolean).pop() ?? 'Folder'), el('span', 'icm-count', '12'))
+      preview.append(face, inner)
       box.appendChild(preview)
 
-      const grid = el('div', 'icm-glyphgrid')
-      const choices = ['📁', '📂', '🎬', '🎮', '📺', '🎨', '📚', '👤', '💬', '⭐', '❤️', '🔥', '🌙', '🧚', '🗡️', '🏰', '🌸', '🎧', '🧪', '🌍', '💀', '✨']
       let chosenIcon = iconNow
       let chosenColour = colourNow
+      let chosenImage = imageNow
+      let chosenOpacity = opacityNow
+
+      const drawFace = (): void => {
+        if (chosenImage) {
+          faceImg.src = chosenImage
+          face.style.display = ''
+          face.style.opacity = String(chosenOpacity)
+        } else {
+          face.style.display = 'none'
+          faceImg.removeAttribute('src')
+        }
+      }
+      drawFace()
+      preview.style.color = colourNow
+
+      // ---- the logo ----
+      box.appendChild(el('div', 'icm-mlabel', 'Logo'))
+      const logoRow = el('div', 'icm-logorow')
+      const pick = button('Upload an image', 'icm-btn')
+      const file = el('input') as HTMLInputElement
+      file.type = 'file'
+      file.accept = 'image/*'
+      file.style.display = 'none'
+      pick.addEventListener('click', () => file.click())
+      file.addEventListener('change', () => {
+        const chosen = file.files?.[0]
+        if (!chosen) return
+        pick.textContent = 'Reading…'
+        void shrinkImage(chosen)
+          .then((dataUrl) => {
+            chosenImage = dataUrl
+            drop.disabled = false
+            slider.disabled = false
+            drawFace()
+            pick.textContent = 'Change image'
+          })
+          .catch(() => {
+            pick.textContent = 'Upload an image'
+          })
+      })
+      const drop = button('Remove image', 'icm-btn')
+      drop.disabled = !chosenImage
+      drop.addEventListener('click', () => {
+        chosenImage = ''
+        file.value = ''
+        drop.disabled = true
+        slider.disabled = true
+        pick.textContent = 'Upload an image'
+        drawFace()
+      })
+      logoRow.append(pick, drop, file)
+      box.appendChild(logoRow)
+
+      const strengthLabel = el('span', 'icm-hint', `Logo strength · ${Math.round(chosenOpacity * 100)}%`)
+      const slider = el('input') as HTMLInputElement
+      slider.type = 'range'
+      slider.min = String(Math.round(FACE_OPACITY_MIN * 100))
+      slider.max = String(Math.round(FACE_OPACITY_MAX * 100))
+      slider.step = '1'
+      slider.value = String(Math.round(chosenOpacity * 100))
+      slider.disabled = !chosenImage
+      slider.addEventListener('input', () => {
+        chosenOpacity = Number(slider.value) / 100
+        strengthLabel.textContent = `Logo strength · ${slider.value}%`
+        face.style.opacity = String(chosenOpacity)
+      })
+      const strengthRow = el('div', 'icm-sliderrow')
+      strengthRow.append(strengthLabel)
+      box.appendChild(strengthRow)
+      box.appendChild(slider)
+
+      // ---- the glyph ----
+      box.appendChild(el('div', 'icm-mlabel', 'Icon'))
+      const grid = el('div', 'icm-glyphgrid')
+      const choices = ['📁', '📂', '🎬', '🎮', '📺', '🎨', '📚', '👤', '💬', '⭐', '❤️', '🔥', '🌙', '🧚', '🗡️', '🏰', '🌸', '🎧', '🧪', '🌍', '💀', '✨']
       for (const glyphText of choices) {
         const node = button(glyphText, `icm-glyph${chosenIcon === glyphText ? ' on' : ''}`)
         node.addEventListener('click', () => {
@@ -1677,15 +1848,8 @@ export function mountPanel(
       }
       box.appendChild(grid)
 
-      const manual = el('input', 'icm-search') as HTMLInputElement
-      manual.placeholder = 'Or type an emoji'
-      manual.value = iconNow
-      manual.addEventListener('input', () => {
-        chosenIcon = manual.value.trim().slice(0, 8)
-        glyph.textContent = chosenIcon || '📁'
-      })
-      box.appendChild(manual)
-
+      // ---- the colour ----
+      box.appendChild(el('div', 'icm-mlabel', 'Colour'))
       const colourRow = el('div', 'icm-colorrow')
       const colours = ['', '#e5484d', '#f76b15', '#ffb224', '#46a758', '#12a594', '#0091ff', '#8e4ec6', '#e93d82', '#8d8d8d']
       for (const colour of colours) {
@@ -1702,13 +1866,26 @@ export function mountPanel(
         colourRow.appendChild(swatch)
       }
       box.appendChild(colourRow)
-      preview.style.color = colourNow
+
+      const manual = el('input', 'icm-search') as HTMLInputElement
+      manual.placeholder = 'Or type an emoji'
+      manual.dataset.icmFocus = 'style-icon'
+      manual.value = iconNow
+      manual.addEventListener('input', () => {
+        chosenIcon = manual.value.trim().slice(0, 8)
+        glyph.textContent = chosenIcon || '📁'
+      })
+      box.appendChild(manual)
 
       const foot = el('div', 'icm-mfoot')
       const save = button('Save', 'icm-btn icm-primary')
       save.addEventListener('click', () => {
         back.remove()
-        resolve({ icon: chosenIcon, color: chosenColour })
+        resolve({
+          icon: chosenIcon,
+          color: chosenColour,
+          ...(chosenImage ? { image: chosenImage, opacity: chosenOpacity } : {}),
+        })
       })
       foot.appendChild(save)
       const clear = button('Clear', 'icm-btn')
@@ -1734,6 +1911,47 @@ export function mountPanel(
       })
       document.body.appendChild(back)
       manual.focus()
+    })
+  }
+
+  /**
+   * Downscale an uploaded image and hand it back as a data URL.
+   *
+   * A folder logo is stored in this extension's settings, which is rewritten as
+   * one JSON object on every save. Keeping the long edge at 420px means a folder
+   * can have real art without making those writes heavy, and the sidebar never
+   * has to decode a multi-megabyte screenshot.
+   */
+  function shrinkImage(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onerror = () => reject(new Error('unreadable image'))
+      reader.onload = () => {
+        const source = String(reader.result ?? '')
+        const img = new Image()
+        img.onerror = () => reject(new Error('not an image'))
+        img.onload = () => {
+          const max = 420
+          const scale = Math.min(1, max / Math.max(img.width || 1, img.height || 1))
+          const width = Math.max(1, Math.round((img.width || max) * scale))
+          const height = Math.max(1, Math.round((img.height || max) * scale))
+          const canvas = document.createElement('canvas')
+          canvas.width = width
+          canvas.height = height
+          const ctx = canvas.getContext('2d')
+          if (!ctx) {
+            resolve(source)
+            return
+          }
+          ctx.drawImage(img, 0, 0, width, height)
+          // WebP keeps a transparent logo crisp at a fraction of the size, and
+          // any browser without it silently falls back to the original bytes.
+          const webp = canvas.toDataURL('image/webp', 0.85)
+          resolve(webp.startsWith('data:image/webp') ? webp : source)
+        }
+        img.src = source
+      }
+      reader.readAsDataURL(file)
     })
   }
 

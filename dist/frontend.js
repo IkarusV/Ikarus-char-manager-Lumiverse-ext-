@@ -61,6 +61,9 @@ function registerPanelPage(factory) {
 }
 
 // src/folders.ts
+var DEFAULT_FACE_OPACITY = 0.35;
+var FACE_OPACITY_MIN = 0.05;
+var FACE_OPACITY_MAX = 1;
 var DEFAULT_PANEL_SETTINGS = {
   emptyFolders: [],
   assignments: {},
@@ -174,10 +177,18 @@ function setStyle(styles, path, style) {
     return next;
   const icon = String(style.icon ?? "").trim().slice(0, 8);
   const color = String(style.color ?? "").trim().slice(0, 32);
-  if (!icon && !color)
+  const image = typeof style.image === "string" && style.image.startsWith("data:image/") ? style.image : "";
+  const rawOpacity = Number(style.opacity);
+  const opacity = Number.isFinite(rawOpacity) ? Math.min(FACE_OPACITY_MAX, Math.max(FACE_OPACITY_MIN, rawOpacity)) : DEFAULT_FACE_OPACITY;
+  if (!icon && !color && !image)
     delete next[key];
-  else
-    next[key] = { ...icon ? { icon } : {}, ...color ? { color } : {} };
+  else {
+    next[key] = {
+      ...icon ? { icon } : {},
+      ...color ? { color } : {},
+      ...image ? { image, opacity } : {}
+    };
+  }
   return next;
 }
 function planRename(characters, from, to) {
@@ -228,8 +239,16 @@ function sanitizePanelSettings(raw) {
       const record = value ?? {};
       const icon = typeof record.icon === "string" ? record.icon.trim().slice(0, 8) : "";
       const color = typeof record.color === "string" ? record.color.trim().slice(0, 32) : "";
-      if (key && (icon || color))
-        styles[key.toLowerCase()] = { ...icon ? { icon } : {}, ...color ? { color } : {} };
+      const image = typeof record.image === "string" && record.image.startsWith("data:image/") ? record.image : "";
+      const rawOpacity = Number(record.opacity);
+      const opacity = Number.isFinite(rawOpacity) ? Math.min(FACE_OPACITY_MAX, Math.max(FACE_OPACITY_MIN, rawOpacity)) : DEFAULT_FACE_OPACITY;
+      if (key && (icon || color || image)) {
+        styles[key.toLowerCase()] = {
+          ...icon ? { icon } : {},
+          ...color ? { color } : {},
+          ...image ? { image, opacity } : {}
+        };
+      }
     }
   }
   const strings = (value) => Array.isArray(value) ? [...new Set(value.filter((v) => typeof v === "string" && v.trim().length > 0))] : [];
@@ -1219,6 +1238,10 @@ function mountPanel(saveSettings, savePrefs, initial) {
       name.style.color = style.color;
     if (style.icon)
       name.prepend(document.createTextNode(`${style.icon} `));
+    const faceStyle = styleOf(state.settings.styles, node.path);
+    const face = faceStyle.image ? imageFace(faceStyle.image, faceStyle.opacity ?? DEFAULT_FACE_OPACITY) : null;
+    if (face)
+      row.appendChild(face);
     open.append(name, el("span", "icm-count", String(node.total)));
     open.addEventListener("click", () => {
       state.folder = node.path;
@@ -1269,6 +1292,7 @@ function mountPanel(saveSettings, savePrefs, initial) {
     const list = el("div", "icm-list");
     for (const character of characters) {
       const row = el("div", "icm-lrow");
+      row.dataset.icmId = character.id;
       if (state.selection.has(character.id))
         row.classList.add("icm-sel");
       if (state.prefs.showAvatars) {
@@ -1309,6 +1333,7 @@ function mountPanel(saveSettings, savePrefs, initial) {
   }
   function card(character) {
     const node = el("div", `icm-card icm-view-${state.prefs.view}`);
+    node.dataset.icmId = character.id;
     if (state.selection.has(character.id))
       node.classList.add("icm-sel");
     const info = state.chats.get(character.id);
@@ -1426,17 +1451,19 @@ function mountPanel(saveSettings, savePrefs, initial) {
     all.addEventListener("click", () => {
       for (const character of visible())
         state.selection.add(character.id);
-      paint();
+      applySelectionToDom();
     });
     bar.appendChild(all);
     const none = button("Clear", "icm-btn");
+    none.dataset.icmClear = "1";
     none.disabled = !count;
     none.addEventListener("click", () => {
       state.selection.clear();
-      paint();
+      applySelectionToDom();
     });
     bar.appendChild(none);
     const move = button("Move…", "icm-btn icm-primary");
+    move.dataset.icmMove = "1";
     move.disabled = !count;
     move.addEventListener("click", () => moveCharacters([...state.selection]));
     bar.appendChild(move);
@@ -1449,12 +1476,52 @@ function mountPanel(saveSettings, savePrefs, initial) {
     bar.appendChild(done);
     root.appendChild(bar);
   }
+  const SCROLLERS = ".icm-grid, .icm-list, .icm-folderlist, .icm-settings";
+  function paintKeepingScroll() {
+    const before = new Map;
+    for (const node of root.querySelectorAll(SCROLLERS))
+      before.set(node, node.scrollTop);
+    paint();
+    const restore = () => {
+      for (const node of root.querySelectorAll(SCROLLERS)) {
+        const was = before.get(node);
+        if (was)
+          node.scrollTop = was;
+      }
+    };
+    requestAnimationFrame(() => {
+      restore();
+      requestAnimationFrame(restore);
+    });
+  }
+  function applySelectionToDom() {
+    for (const node of root.querySelectorAll(".icm-card, .icm-lrow")) {
+      const id = node.dataset.icmId;
+      if (!id)
+        continue;
+      const on = state.selection.has(id);
+      node.classList.toggle("icm-sel", on);
+      const tick = node.querySelector(".icm-tick");
+      if (tick)
+        tick.textContent = on ? "V" : "";
+    }
+    const count = state.selection.size;
+    const label = root.querySelector(".icm-batchcount");
+    if (label)
+      label.textContent = count ? `${count} selected` : "Tap characters to select";
+    const clear = root.querySelector("[data-icm-clear]");
+    if (clear)
+      clear.disabled = !count;
+    const move = root.querySelector("[data-icm-move]");
+    if (move)
+      move.disabled = !count;
+  }
   function toggleSelect(id) {
     if (state.selection.has(id))
       state.selection.delete(id);
     else
       state.selection.add(id);
-    paint();
+    applySelectionToDom();
   }
   function askText(options) {
     return new Promise((resolve) => {
@@ -1914,26 +1981,114 @@ function mountPanel(saveSettings, savePrefs, initial) {
   }
   async function editFolderStyle(path) {
     const current = styleOf(state.settings.styles, path);
-    const pick = await pickIconAndColour(current.icon ?? "", current.color ?? "");
+    const pick = await pickIconAndColour(path, current);
     if (!pick)
       return;
     state.settings.styles = setStyle(state.settings.styles, path, pick);
     saveSettings({ styles: state.settings.styles });
-    paint();
+    paintKeepingScroll();
   }
-  function pickIconAndColour(iconNow, colourNow) {
+  function imageFace(dataUrl, opacity) {
+    const face = el("div", "icm-fface");
+    const img = el("img");
+    img.src = dataUrl;
+    img.alt = "";
+    img.loading = "lazy";
+    img.addEventListener("error", () => face.remove());
+    face.style.opacity = String(Math.min(1, Math.max(0.05, opacity)));
+    face.appendChild(img);
+    return face;
+  }
+  function pickIconAndColour(path, current) {
+    const iconNow = current.icon ?? "";
+    const colourNow = current.color ?? "";
+    const imageNow = current.image ?? "";
+    const opacityNow = current.opacity ?? DEFAULT_FACE_OPACITY;
     return new Promise((resolve) => {
       const back = el("div", "icm-modalback");
       const box = el("div", "icm-modal");
-      box.appendChild(el("div", "icm-mtitle", "Folder icon and colour"));
+      box.appendChild(el("div", "icm-mtitle", `Folder look · ${path.split("/").filter(Boolean).pop() ?? path}`));
       const preview = el("div", "icm-fpreview");
+      const face = el("div", "icm-fface");
+      const faceImg = el("img");
+      faceImg.alt = "";
+      face.appendChild(faceImg);
+      const inner = el("div", "icm-fpreviewrow");
       const glyph = el("span", "icm-fpreviewicon", iconNow || "\uD83D\uDCC1");
-      preview.append(glyph, el("span", "icm-fpreviewname", "Preview"));
+      inner.append(glyph, el("span", "icm-fpreviewname", path.split("/").filter(Boolean).pop() ?? "Folder"), el("span", "icm-count", "12"));
+      preview.append(face, inner);
       box.appendChild(preview);
-      const grid = el("div", "icm-glyphgrid");
-      const choices = ["\uD83D\uDCC1", "\uD83D\uDCC2", "\uD83C\uDFAC", "\uD83C\uDFAE", "\uD83D\uDCFA", "\uD83C\uDFA8", "\uD83D\uDCDA", "\uD83D\uDC64", "\uD83D\uDCAC", "⭐", "❤️", "\uD83D\uDD25", "\uD83C\uDF19", "\uD83E\uDDDA", "\uD83D\uDDE1️", "\uD83C\uDFF0", "\uD83C\uDF38", "\uD83C\uDFA7", "\uD83E\uDDEA", "\uD83C\uDF0D", "\uD83D\uDC80", "✨"];
       let chosenIcon = iconNow;
       let chosenColour = colourNow;
+      let chosenImage = imageNow;
+      let chosenOpacity = opacityNow;
+      const drawFace = () => {
+        if (chosenImage) {
+          faceImg.src = chosenImage;
+          face.style.display = "";
+          face.style.opacity = String(chosenOpacity);
+        } else {
+          face.style.display = "none";
+          faceImg.removeAttribute("src");
+        }
+      };
+      drawFace();
+      preview.style.color = colourNow;
+      box.appendChild(el("div", "icm-mlabel", "Logo"));
+      const logoRow = el("div", "icm-logorow");
+      const pick = button("Upload an image", "icm-btn");
+      const file = el("input");
+      file.type = "file";
+      file.accept = "image/*";
+      file.style.display = "none";
+      pick.addEventListener("click", () => file.click());
+      file.addEventListener("change", () => {
+        const chosen = file.files?.[0];
+        if (!chosen)
+          return;
+        pick.textContent = "Reading…";
+        shrinkImage(chosen).then((dataUrl) => {
+          chosenImage = dataUrl;
+          drop.disabled = false;
+          slider.disabled = false;
+          drawFace();
+          pick.textContent = "Change image";
+        }).catch(() => {
+          pick.textContent = "Upload an image";
+        });
+      });
+      const drop = button("Remove image", "icm-btn");
+      drop.disabled = !chosenImage;
+      drop.addEventListener("click", () => {
+        chosenImage = "";
+        file.value = "";
+        drop.disabled = true;
+        slider.disabled = true;
+        pick.textContent = "Upload an image";
+        drawFace();
+      });
+      logoRow.append(pick, drop, file);
+      box.appendChild(logoRow);
+      const strengthLabel = el("span", "icm-hint", `Logo strength · ${Math.round(chosenOpacity * 100)}%`);
+      const slider = el("input");
+      slider.type = "range";
+      slider.min = String(Math.round(FACE_OPACITY_MIN * 100));
+      slider.max = String(Math.round(FACE_OPACITY_MAX * 100));
+      slider.step = "1";
+      slider.value = String(Math.round(chosenOpacity * 100));
+      slider.disabled = !chosenImage;
+      slider.addEventListener("input", () => {
+        chosenOpacity = Number(slider.value) / 100;
+        strengthLabel.textContent = `Logo strength · ${slider.value}%`;
+        face.style.opacity = String(chosenOpacity);
+      });
+      const strengthRow = el("div", "icm-sliderrow");
+      strengthRow.append(strengthLabel);
+      box.appendChild(strengthRow);
+      box.appendChild(slider);
+      box.appendChild(el("div", "icm-mlabel", "Icon"));
+      const grid = el("div", "icm-glyphgrid");
+      const choices = ["\uD83D\uDCC1", "\uD83D\uDCC2", "\uD83C\uDFAC", "\uD83C\uDFAE", "\uD83D\uDCFA", "\uD83C\uDFA8", "\uD83D\uDCDA", "\uD83D\uDC64", "\uD83D\uDCAC", "⭐", "❤️", "\uD83D\uDD25", "\uD83C\uDF19", "\uD83E\uDDDA", "\uD83D\uDDE1️", "\uD83C\uDFF0", "\uD83C\uDF38", "\uD83C\uDFA7", "\uD83E\uDDEA", "\uD83C\uDF0D", "\uD83D\uDC80", "✨"];
       for (const glyphText of choices) {
         const node = button(glyphText, `icm-glyph${chosenIcon === glyphText ? " on" : ""}`);
         node.addEventListener("click", () => {
@@ -1947,14 +2102,7 @@ function mountPanel(saveSettings, savePrefs, initial) {
         grid.appendChild(node);
       }
       box.appendChild(grid);
-      const manual = el("input", "icm-search");
-      manual.placeholder = "Or type an emoji";
-      manual.value = iconNow;
-      manual.addEventListener("input", () => {
-        chosenIcon = manual.value.trim().slice(0, 8);
-        glyph.textContent = chosenIcon || "\uD83D\uDCC1";
-      });
-      box.appendChild(manual);
+      box.appendChild(el("div", "icm-mlabel", "Colour"));
       const colourRow = el("div", "icm-colorrow");
       const colours = ["", "#e5484d", "#f76b15", "#ffb224", "#46a758", "#12a594", "#0091ff", "#8e4ec6", "#e93d82", "#8d8d8d"];
       for (const colour of colours) {
@@ -1973,12 +2121,24 @@ function mountPanel(saveSettings, savePrefs, initial) {
         colourRow.appendChild(swatch);
       }
       box.appendChild(colourRow);
-      preview.style.color = colourNow;
+      const manual = el("input", "icm-search");
+      manual.placeholder = "Or type an emoji";
+      manual.dataset.icmFocus = "style-icon";
+      manual.value = iconNow;
+      manual.addEventListener("input", () => {
+        chosenIcon = manual.value.trim().slice(0, 8);
+        glyph.textContent = chosenIcon || "\uD83D\uDCC1";
+      });
+      box.appendChild(manual);
       const foot = el("div", "icm-mfoot");
       const save = button("Save", "icm-btn icm-primary");
       save.addEventListener("click", () => {
         back.remove();
-        resolve({ icon: chosenIcon, color: chosenColour });
+        resolve({
+          icon: chosenIcon,
+          color: chosenColour,
+          ...chosenImage ? { image: chosenImage, opacity: chosenOpacity } : {}
+        });
       });
       foot.appendChild(save);
       const clear = button("Clear", "icm-btn");
@@ -2003,6 +2163,36 @@ function mountPanel(saveSettings, savePrefs, initial) {
       });
       document.body.appendChild(back);
       manual.focus();
+    });
+  }
+  function shrinkImage(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader;
+      reader.onerror = () => reject(new Error("unreadable image"));
+      reader.onload = () => {
+        const source = String(reader.result ?? "");
+        const img = new Image;
+        img.onerror = () => reject(new Error("not an image"));
+        img.onload = () => {
+          const max = 420;
+          const scale = Math.min(1, max / Math.max(img.width || 1, img.height || 1));
+          const width = Math.max(1, Math.round((img.width || max) * scale));
+          const height = Math.max(1, Math.round((img.height || max) * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve(source);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          const webp = canvas.toDataURL("image/webp", 0.85);
+          resolve(webp.startsWith("data:image/webp") ? webp : source);
+        };
+        img.src = source;
+      };
+      reader.readAsDataURL(file);
     });
   }
   async function renameFolder(path) {
@@ -2371,8 +2561,13 @@ var PANEL_CSS = `
 .icm-crumbs .icm-cur { color: var(--lumiverse-primary); font-weight: 600; }
 .icm-crumbnote { font-size: 11px; color: var(--lumiverse-text-muted,#999); }
 .icm-folderlist { display: flex; flex-direction: column; gap: 1px; flex: 0 0 auto; max-height: 34%; overflow-y: auto; }
-.icm-frow { display: flex; align-items: center; gap: 2px; border-radius: var(--lumiverse-radius); }
+.icm-frow { position: relative; display: flex; align-items: center; gap: 2px; border-radius: var(--lumiverse-radius); }
 .icm-frow:hover { background: var(--lumiverse-fill); }
+/* A folder's uploaded logo, drawn behind its own row. Pointer-events off so the
+   row stays one clickable target; the wrapper's opacity is the strength slider. */
+.icm-fface { position: absolute; inset: 0; border-radius: var(--lumiverse-radius); overflow: hidden; pointer-events: none; }
+.icm-fface img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center; }
+.icm-frow > .icm-fopen, .icm-frow > .icm-facts { position: relative; }
 .icm-fopen { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 7px 8px; font: inherit; font-size: 13px; text-align: left; cursor: pointer; color: inherit; background: none; border: 0; }
 .icm-fopen svg { color: var(--lumiverse-text-muted,#999); flex: 0 0 auto; }
 .icm-fname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
@@ -2453,7 +2648,12 @@ var PANEL_CSS = `
 .icm-danger-solid:hover { background: #c94446; border-color: #c94446; }
 
 /* ---- folder icon picker ---- */
-.icm-fpreview { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px dashed var(--lumiverse-border); border-radius: var(--lumiverse-radius); }
+.icm-fpreview { position: relative; display: flex; align-items: center; gap: 8px; padding: 6px 8px; min-height: 42px; border: 1px dashed var(--lumiverse-border); border-radius: var(--lumiverse-radius); overflow: hidden; }
+.icm-fpreviewrow { position: relative; display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.icm-mlabel { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--lumiverse-text-muted,#999); }
+.icm-logorow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.icm-sliderrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.icm-modal input[type="range"] { width: 100%; accent-color: var(--lumiverse-primary); }
 .icm-fpreviewicon { font-size: 20px; }
 .icm-fpreviewname { font-weight: 600; }
 .icm-glyphgrid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }

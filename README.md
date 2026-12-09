@@ -13,10 +13,11 @@ Lumiverse gives every character exactly **one flat folder** string. This panel r
 - **One click per character** — inside a folder, press **New folder**, pick a suggested chip (its name comes from the tags of the cards around you) and Create. The folder is made *and* every matching card is filed into it in the same step. ☑ *Also move the matching cards into it*, on by default.
 - **Breadcrumb** — `All / Cartoon / winxClub`, click any level to jump.
 - **Per-folder style** — 🎨 icon and colour, ✎ rename or move the whole branch, 🗑 delete. Renaming a branch keeps every character's own subpath, and icons travel with it.
+- **Folders can have their own logo** — upload an image and it is drawn behind that folder's row, at whatever strength you pick with a slider. A Winx logo on `winxClub`, a crest on `Cartoon`: the row you are aiming for is the one you recognise. Images are downscaled to 420px before they are stored, so a folder can have real art without making the panel heavy.
 - **Folder counts** — the number of characters at or below each folder, right on the row.
 - **Search the whole library** by name, folder, tags and creator, regardless of where you are standing.
 - **Tag filters** — include and exclude chips, plus favourites-only and a favourites star on every card.
-- **Batch moves** — tick cards (or Ctrl/Shift-click), then **Move…** to any folder or typed path. Refusals are reported instead of silently dropped.
+- **Batch moves** — tick cards (or Ctrl/Shift-click), then **Move…** to any folder or typed path. Selecting never scrolls you back to the top, so a long list can be picked through in one pass. Refusals are reported instead of silently dropped.
 - **Visible tags under each card**, with the folder path as a per-card option.
 - **Three views** — grid, small tiles, list with column count, card size and per-page controls.
 - **Deleting a folder never deletes a character** its cards move up one level, exactly like the host's own folder delete.

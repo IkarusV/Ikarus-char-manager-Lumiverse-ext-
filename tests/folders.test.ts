@@ -304,6 +304,7 @@ function eq(name: string, got: unknown, want: unknown): void {
   const panel = readFileSync(join(repo, 'src', 'panel.ts'), 'utf8')
   const api = readFileSync(join(repo, 'src', 'api.ts'), 'utf8')
   const folders = readFileSync(join(repo, 'src', 'folders.ts'), 'utf8')
+  const css = readFileSync(join(repo, 'src', 'styles.ts'), 'utf8')
   const page = readFileSync(join(repo, 'src', 'page.ts'), 'utf8')
   const frontend = readFileSync(join(repo, 'src', 'frontend.ts'), 'utf8')
 
@@ -352,6 +353,16 @@ function eq(name: string, got: unknown, want: unknown): void {
   // freshly installed build look like it had lost every folder.
   check('stored settings are handed to the mounted panel', /panel\?\.adopt\(panelSettings, prefs\)/.test(frontend))
   check('adopting rebuilds the tree instead of just repainting', /adopt: \(next: PanelSettings, nextPrefs: Prefs\) => \{[\s\S]{0,200}materialise\(state\.characters\)/.test(panel))
+  // Selecting a card used to repaint the whole grid, which threw the scroll
+  // position away on every tick. A tick is a class change, so it must not rebuild.
+  check('ticking a card does not rebuild the grid', /function toggleSelect[\s\S]{0,300}applySelectionToDom\(\)/.test(panel) && !/function toggleSelect[\s\S]{0,300}paint\(\)/.test(panel))
+  check('a selection repaint reaches the cards already in the DOM', /dataset\.icmId/.test(panel) && /function applySelectionToDom/.test(panel))
+  // Folders can carry their own artwork behind the row, which is the visual
+  // half of "make folders recognisable".
+  check('a folder can store a logo image and its strength', /image\?: string/.test(folders) && /opacity\?: number/.test(folders))
+  check('an uploaded logo is downscaled before it is stored', /function shrinkImage/.test(panel) && /const max = 420/.test(panel))
+  check('the logo is drawn behind the row, not over the name', /function imageFace/.test(panel) && /\.icm-fface \{ position: absolute/.test(css))
+  check('the style dialog previews the logo at the chosen strength', /Logo strength/.test(panel) && /type = 'range'/.test(panel))
   check('opening a chat pushes the route and nudges the router', /PopStateEvent/.test(api))
   check('there is no second on/off switch to leave off', !/enabled:/.test(frontend))
   check('startup is reported, so a silent failure is visible', /Characters tab ready/.test(frontend))
