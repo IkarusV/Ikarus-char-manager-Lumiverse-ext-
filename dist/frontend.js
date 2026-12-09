@@ -285,7 +285,7 @@ function sanitizePanelSettings(raw) {
     return out;
   };
   return {
-    emptyFolders: strings(src.emptyFolders).map(normalizePath).filter(Boolean),
+    emptyFolders: strings(src.emptyFolders).map(normalizePath).filter((entry) => Boolean(entry) && pathKey(entry) !== pathKey(UNSORTED)),
     assignments: assignmentsOf(src.assignments),
     styles,
     collapsed: strings(src.collapsed).map((v) => v.toLowerCase()),
@@ -312,12 +312,21 @@ var DEFAULT_PREFS = {
   showPath: false,
   perPage: 200,
   folderScale: 1,
+  folderAreaHeight: 260,
   freezeWhileResizing: true
 };
 var CARD_SIZE_MIN = 72;
 var CARD_SIZE_MAX = 220;
 var FOLDER_SCALE_MIN = 0.9;
 var FOLDER_SCALE_MAX = 3;
+var FOLDER_AREA_MIN = 80;
+var FOLDER_AREA_MAX = 900;
+function clampFolderArea(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n))
+    return DEFAULT_PREFS.folderAreaHeight;
+  return Math.round(Math.min(FOLDER_AREA_MAX, Math.max(FOLDER_AREA_MIN, n)));
+}
 function clampScale(value) {
   const n = Number(value);
   if (!Number.isFinite(n))
@@ -344,6 +353,7 @@ function sanitizePrefs(raw) {
     showPath: typeof src.showPath === "boolean" ? src.showPath : DEFAULT_PREFS.showPath,
     perPage: num(src.perPage, 24, 500, DEFAULT_PREFS.perPage),
     folderScale: clampScale(src.folderScale),
+    folderAreaHeight: clampFolderArea(src.folderAreaHeight),
     freezeWhileResizing: typeof src.freezeWhileResizing === "boolean" ? src.freezeWhileResizing : DEFAULT_PREFS.freezeWhileResizing
   };
 }
@@ -840,7 +850,7 @@ function mountPanel(saveSettings, savePrefs, initial) {
       const folder = homeFolder(character.folder);
       counts.set(folder, (counts.get(folder) ?? 0) + 1);
     }
-    const empty = state.settings.emptyFolders.filter((path) => !counts.has(normalizePath(path)));
+    const empty = state.settings.emptyFolders.filter((path) => !counts.has(normalizePath(path)) && pathKey(path) !== pathKey(UNSORTED));
     return buildTree(counts, empty);
   }
   async function fileLooseCharacters() {
@@ -1222,10 +1232,13 @@ function mountPanel(saveSettings, savePrefs, initial) {
     const children = here === null ? [] : trail.length ? trail[trail.length - 1].children : nodes;
     if (!state.query) {
       const list = el("div", "icm-folderlist icm-pad");
+      list.style.maxHeight = `${clampFolderArea(state.prefs.folderAreaHeight)}px`;
       for (const node of children)
         list.appendChild(folderRow(node));
       list.appendChild(newFolderRow());
       root.appendChild(list);
+      if (!state.query)
+        root.appendChild(folderGrip(list));
     }
     const browsingRoot = !state.query && !here && children.length > 0;
     const list = browsingRoot ? [] : visible();
@@ -1244,6 +1257,45 @@ function mountPanel(saveSettings, savePrefs, initial) {
     root.appendChild(state.prefs.view === "list" ? listView(slice) : gridView(slice));
     if (windowed)
       root.appendChild(pager(list.length, pageSize));
+  }
+  function folderGrip(list) {
+    const grip = el("div", "icm-fgrip");
+    grip.title = "Drag to resize the folder area";
+    grip.setAttribute("role", "separator");
+    grip.setAttribute("aria-orientation", "horizontal");
+    let startY = 0;
+    let startH = 0;
+    grip.addEventListener("pointerdown", (event) => {
+      event.preventDefault();
+      try {
+        grip.setPointerCapture(event.pointerId);
+      } catch {}
+      grip.classList.add("icm-fgripdrag");
+      startY = event.clientY;
+      startH = list.getBoundingClientRect().height;
+    });
+    grip.addEventListener("pointermove", (event) => {
+      if (!grip.classList.contains("icm-fgripdrag"))
+        return;
+      const next = clampFolderArea(startH + (event.clientY - startY));
+      list.style.maxHeight = `${next}px`;
+      state.prefs = { ...state.prefs, folderAreaHeight: next };
+    });
+    const end = () => {
+      if (!grip.classList.contains("icm-fgripdrag"))
+        return;
+      grip.classList.remove("icm-fgripdrag");
+      document.removeEventListener("pointerup", end, true);
+      document.removeEventListener("pointercancel", end, true);
+      savePrefs({ folderAreaHeight: state.prefs.folderAreaHeight });
+    };
+    grip.addEventListener("pointerup", end);
+    grip.addEventListener("pointercancel", end);
+    grip.addEventListener("pointerdown", () => {
+      document.addEventListener("pointerup", end, true);
+      document.addEventListener("pointercancel", end, true);
+    });
+    return grip;
   }
   function newFolderRow() {
     const here = state.folder ?? "";
@@ -1277,7 +1329,7 @@ function mountPanel(saveSettings, savePrefs, initial) {
     const name = el("span", "icm-fname", node.name);
     if (style.color)
       name.style.color = style.color;
-    if (style.icon)
+    if (style.icon && !style.iconImage)
       name.prepend(document.createTextNode(`${style.icon} `));
     const face = style.image ? imageFace(style) : null;
     if (face)
@@ -1867,6 +1919,29 @@ function mountPanel(saveSettings, savePrefs, initial) {
       slider.addEventListener("change", () => savePrefs({ folderScale: state.prefs.folderScale }));
       row.appendChild(slider);
       return row;
+    })(), (() => {
+      const row = el("div", "icm-setrow");
+      const text = el("div", "icm-settext");
+      const hint = el("span", "icm-hint", `${clampFolderArea(state.prefs.folderAreaHeight)}px — or drag the edge`);
+      text.append(el("span", undefined, "Folder area height"), hint);
+      row.appendChild(text);
+      const slider = el("input", "icm-slider");
+      slider.type = "range";
+      slider.min = String(FOLDER_AREA_MIN);
+      slider.max = String(FOLDER_AREA_MAX);
+      slider.step = "10";
+      slider.value = String(clampFolderArea(state.prefs.folderAreaHeight));
+      slider.addEventListener("input", () => {
+        const next = clampFolderArea(Number(slider.value));
+        hint.textContent = `${next}px — or drag the edge`;
+        state.prefs = { ...state.prefs, folderAreaHeight: next };
+        const list = root.querySelector(".icm-folderlist");
+        if (list)
+          list.style.maxHeight = `${next}px`;
+      });
+      slider.addEventListener("change", () => savePrefs({ folderAreaHeight: state.prefs.folderAreaHeight }));
+      row.appendChild(slider);
+      return row;
     })());
     group("What a card shows", toggle("Names", "The character name under the image", state.prefs.showNames, (value) => {
       state.prefs = { ...state.prefs, showNames: value };
@@ -2014,7 +2089,8 @@ function mountPanel(saveSettings, savePrefs, initial) {
         openFolder(path);
         return;
       }
-      if (!state.settings.emptyFolders.some((entry) => pathKey(entry) === pathKey(path))) {
+      const reserved = pathKey(path) === pathKey(UNSORTED);
+      if (!reserved && !state.settings.emptyFolders.some((entry) => pathKey(entry) === pathKey(path))) {
         state.settings.emptyFolders = [...state.settings.emptyFolders, path];
         saveSettings({ emptyFolders: state.settings.emptyFolders });
       }
@@ -2100,7 +2176,7 @@ function mountPanel(saveSettings, savePrefs, initial) {
       const glyph = el("span", "icm-fpreviewicon", chosenIcon || "\uD83D\uDCC1");
       const iconMark = el("img", "icm-ficon");
       iconMark.alt = "";
-      inner.append(glyph, el("span", "icm-fpreviewname", leaf), el("span", "icm-count", "12"));
+      inner.append(iconMark, glyph, el("span", "icm-fpreviewname", leaf), el("span", "icm-count", "12"));
       preview.append(face, inner);
       box.appendChild(preview);
       const paintCrop = () => {
@@ -2258,6 +2334,10 @@ function mountPanel(saveSettings, savePrefs, initial) {
         pickIcon.textContent = "Reading…";
         shrinkImage(chosen, 128).then((dataUrl) => {
           chosenIconImage = dataUrl;
+          chosenIcon = "";
+          for (const sibling of grid.children)
+            sibling.classList.remove("on");
+          manual.value = "";
           dropIcon.disabled = false;
           paintPreview();
           pickIcon.textContent = "Change icon";
@@ -2756,7 +2836,13 @@ var PANEL_CSS = `
 .icm-crumb:hover { color: var(--lumiverse-text); background: var(--lumiverse-fill); }
 .icm-crumbs .icm-cur { color: var(--lumiverse-primary); font-weight: 600; }
 .icm-crumbnote { font-size: 11px; color: var(--lumiverse-text-muted,#999); }
-.icm-folderlist { display: flex; flex-direction: column; gap: 1px; flex: 0 0 auto; max-height: 34%; overflow-y: auto; }
+/* Height comes from the setting (a px budget on max-height), so the zone can be
+   made as tall as the user wants instead of being stuck at a third of the panel. */
+.icm-folderlist { display: flex; flex-direction: column; gap: 1px; flex: 0 1 auto; max-height: 260px; overflow-y: auto; }
+.icm-fgrip { flex: 0 0 auto; height: 9px; margin: 1px 10px 0; cursor: ns-resize; border-radius: 999px; position: relative; }
+.icm-fgrip::after { content: ''; position: absolute; left: 50%; top: 4px; width: 44px; height: 2px; transform: translateX(-50%); border-radius: 2px; background: var(--lumiverse-border); opacity: .65; }
+.icm-fgrip:hover::after, .icm-fgrip.icm-fgripdrag::after { background: var(--lumiverse-primary); opacity: 1; }
+.icm-fgrip.icm-fgripdrag { cursor: ns-resize; }
 .icm-frow { --icm-fs: 1; --icm-fh: calc(34px * var(--icm-fs)); position: relative; display: flex; align-items: center; gap: 2px; border-radius: var(--lumiverse-radius); min-height: var(--icm-fh); }
 .icm-frow:hover { background: var(--lumiverse-fill); }
 /* A folder's uploaded banner, drawn behind its own row. Pointer-events off so the

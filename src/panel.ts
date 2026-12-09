@@ -30,7 +30,10 @@ import {
   CARD_SIZE_MAX,
   FOLDER_SCALE_MIN,
   FOLDER_SCALE_MAX,
+  FOLDER_AREA_MIN,
+  FOLDER_AREA_MAX,
   clampScale,
+  clampFolderArea,
   DEFAULT_PREFS,
   SORT_FIELDS,
   VIEW_MODES,
@@ -395,7 +398,13 @@ export function mountPanel(
       const folder = homeFolder(character.folder)
       counts.set(folder, (counts.get(folder) ?? 0) + 1)
     }
-    const empty = state.settings.emptyFolders.filter((path) => !counts.has(normalizePath(path)))
+    // `Unsorted` is where loose cards land, not a folder anyone creates. It must
+    // never sit in the empty list, or the panel keeps showing it after the last
+    // character in it is deleted — which looks exactly like the extension
+    // inventing a folder out of nothing.
+    const empty = state.settings.emptyFolders.filter(
+      (path) => !counts.has(normalizePath(path)) && pathKey(path) !== pathKey(UNSORTED),
+    )
     return buildTree(counts, empty)
   }
 
@@ -829,9 +838,15 @@ export function mountPanel(
     // in: inside winxClub you see the affordance right there, where it is needed.
     if (!state.query) {
       const list = el('div', 'icm-folderlist icm-pad')
+      // A px budget, not a percentage: at a large folder size a 34% cap showed
+      // about three banners and there was no way to give the zone more room.
+      // It stays scrollable, so this is a ceiling and never a stretched box.
+      list.style.maxHeight = `${clampFolderArea(state.prefs.folderAreaHeight)}px`
       for (const node of children) list.appendChild(folderRow(node))
       list.appendChild(newFolderRow())
       root.appendChild(list)
+      // Drag the bottom edge to resize the zone; the setting mirrors it.
+      if (!state.query) root.appendChild(folderGrip(list))
     }
 
     // Browsing the top level is a list of folders: showing every character there
@@ -854,6 +869,57 @@ export function mountPanel(
     const slice = list.slice(start, start + pageSize)
     root.appendChild(state.prefs.view === 'list' ? listView(slice) : gridView(slice))
     if (windowed) root.appendChild(pager(list.length, pageSize))
+  }
+
+  /**
+   * The drag handle under the folder area.
+   *
+   * Personalisation should not need a trip to settings: grab the edge and pull.
+   * The height is measured from the list itself, so whatever the folder size is,
+   * the drag starts from what is actually on screen.
+   */
+  function folderGrip(list: HTMLElement): HTMLElement {
+    const grip = el('div', 'icm-fgrip')
+    grip.title = 'Drag to resize the folder area'
+    grip.setAttribute('role', 'separator')
+    grip.setAttribute('aria-orientation', 'horizontal')
+    let startY = 0
+    let startH = 0
+    grip.addEventListener('pointerdown', (event) => {
+      event.preventDefault()
+      // Can throw for a pointer that is not active; the drag must not depend on it.
+      try {
+        grip.setPointerCapture(event.pointerId)
+      } catch {
+        /* capture is a nicety, the document listeners below do the real work */
+      }
+      grip.classList.add('icm-fgripdrag')
+      startY = event.clientY
+      startH = list.getBoundingClientRect().height
+    })
+    grip.addEventListener('pointermove', (event) => {
+      if (!grip.classList.contains('icm-fgripdrag')) return
+      const next = clampFolderArea(startH + (event.clientY - startY))
+      list.style.maxHeight = `${next}px`
+      state.prefs = { ...state.prefs, folderAreaHeight: next }
+    })
+    const end = (): void => {
+      if (!grip.classList.contains('icm-fgripdrag')) return
+      grip.classList.remove('icm-fgripdrag')
+      document.removeEventListener('pointerup', end, true)
+      document.removeEventListener('pointercancel', end, true)
+      savePrefs({ folderAreaHeight: state.prefs.folderAreaHeight })
+    }
+    grip.addEventListener('pointerup', end)
+    grip.addEventListener('pointercancel', end)
+    // Also listen on the document: a fast drag can release the pointer outside
+    // the 9px handle, and then the grip never hears the pointerup and the new
+    // height would look right but never be saved.
+    grip.addEventListener('pointerdown', () => {
+      document.addEventListener('pointerup', end, true)
+      document.addEventListener('pointercancel', end, true)
+    })
+    return grip
   }
 
   function newFolderRow(): HTMLElement {
@@ -894,7 +960,8 @@ export function mountPanel(
     }
     const name = el('span', 'icm-fname', node.name)
     if (style.color) name.style.color = style.color
-    if (style.icon) name.prepend(document.createTextNode(`${style.icon} `))
+    // Never both: the uploaded badge and the emoji are the same slot.
+    if (style.icon && !style.iconImage) name.prepend(document.createTextNode(`${style.icon} `))
 
     // The banner sits behind the row. Focus and zoom are what make it useful:
     // a full character shot can be pushed up to the face instead of showing a
@@ -1538,6 +1605,29 @@ export function mountPanel(
         row.appendChild(slider)
         return row
       })(),
+      (() => {
+        const row = el('div', 'icm-setrow')
+        const text = el('div', 'icm-settext')
+        const hint = el('span', 'icm-hint', `${clampFolderArea(state.prefs.folderAreaHeight)}px — or drag the edge`)
+        text.append(el('span', undefined, 'Folder area height'), hint)
+        row.appendChild(text)
+        const slider = el('input', 'icm-slider') as HTMLInputElement
+        slider.type = 'range'
+        slider.min = String(FOLDER_AREA_MIN)
+        slider.max = String(FOLDER_AREA_MAX)
+        slider.step = '10'
+        slider.value = String(clampFolderArea(state.prefs.folderAreaHeight))
+        slider.addEventListener('input', () => {
+          const next = clampFolderArea(Number(slider.value))
+          hint.textContent = `${next}px — or drag the edge`
+          state.prefs = { ...state.prefs, folderAreaHeight: next }
+          const list = root.querySelector<HTMLElement>('.icm-folderlist')
+          if (list) list.style.maxHeight = `${next}px`
+        })
+        slider.addEventListener('change', () => savePrefs({ folderAreaHeight: state.prefs.folderAreaHeight }))
+        row.appendChild(slider)
+        return row
+      })(),
     )
 
     group(
@@ -1711,7 +1801,10 @@ export function mountPanel(
         return
       }
       // The folder lives in this panel's settings only (see createFolder).
-      if (!state.settings.emptyFolders.some((entry) => pathKey(entry) === pathKey(path))) {
+      // `Unsorted` is reserved: it appears when there is something unfiled, so
+      // it is never stored as an empty folder of ours.
+      const reserved = pathKey(path) === pathKey(UNSORTED)
+      if (!reserved && !state.settings.emptyFolders.some((entry) => pathKey(entry) === pathKey(path))) {
         state.settings.emptyFolders = [...state.settings.emptyFolders, path]
         saveSettings({ emptyFolders: state.settings.emptyFolders })
       }
@@ -1841,7 +1934,7 @@ export function mountPanel(
       const glyph = el('span', 'icm-fpreviewicon', chosenIcon || '📁')
       const iconMark = el('img', 'icm-ficon') as HTMLImageElement
       iconMark.alt = ''
-      inner.append(glyph, el('span', 'icm-fpreviewname', leaf), el('span', 'icm-count', '12'))
+      inner.append(iconMark, glyph, el('span', 'icm-fpreviewname', leaf), el('span', 'icm-count', '12'))
       preview.append(face, inner)
       box.appendChild(preview)
 
@@ -2008,6 +2101,12 @@ export function mountPanel(
         void shrinkImage(chosen, 128)
           .then((dataUrl) => {
             chosenIconImage = dataUrl
+            // An uploaded icon IS the icon. Keeping a previously chosen emoji
+            // meant the row drew both: the badge and a stray 📁 next to it,
+            // which is the "icon only works after picking a base icon" report.
+            chosenIcon = ''
+            for (const sibling of grid.children) sibling.classList.remove('on')
+            manual.value = ''
             dropIcon.disabled = false
             paintPreview()
             pickIcon.textContent = 'Change icon'

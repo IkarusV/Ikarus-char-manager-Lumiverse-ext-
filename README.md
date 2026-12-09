@@ -15,6 +15,7 @@ Lumiverse gives every character exactly **one flat folder** string. This panel r
 - **Per-folder style** — 🎨 icon and colour, ✎ rename or move the whole branch, 🗑 delete. Renaming a branch keeps every character's own subpath, and icons travel with it.
 - **Custom folder art** — upload a banner image and it is drawn behind that folder's row. Drag inside the preview to choose what the row shows, then zoom to tighten the crop, exactly like setting a profile picture. A separate icon image (or any of the built-in emoji) sits beside the name, so the banner is the backdrop and the icon is the badge.
 - **Global folder size** — one slider scales every folder row from 90% to 300%. Not just the box: the name, the count and the icon grow with it, so a tall folder is a banner with readable text rather than a big empty strip.
+- **A folder area you can size** — the folder zone used to stop at a third of the panel, which fits barely three banners once you scale them up. Give it as much height as you like: drag the handle under the folders, or set it in Settings, up to 900px. It stays scrollable, so a short list does not leave a gap.
 - **Folder counts** — the number of characters at or below each folder, right on the row.
 - **Search the whole library** by name, folder, tags and creator, regardless of where you are standing.
 - **Tag filters** — include and exclude chips, plus favourites-only and a favourites star on every card.
@@ -80,7 +81,7 @@ Right-click a folder, or use the palette button on its row, to open **Folder loo
 
 ### Settings
 
-Everything the panel shows is yours to turn off: names, tags, folder path, avatars, view, columns, card size, per page, default sort and direction. **Folder height** scales every folder row and everything inside it, from 90% to 300%.
+Everything the panel shows is yours to turn off: names, tags, folder path, avatars, view, columns, card size, per page, default sort and direction. **Folder height** scales every folder row and everything inside it, from 90% to 300%, and **Folder area height** caps how tall the folder zone can get (drag the handle under the folders instead, if you prefer).
 
 <img src="docs/settings.png" width="800" alt="Panel settings">
 

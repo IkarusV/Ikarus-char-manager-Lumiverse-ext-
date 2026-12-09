@@ -385,7 +385,9 @@ export function sanitizePanelSettings(raw: unknown): PanelSettings {
     return out
   }
   return {
-    emptyFolders: strings(src.emptyFolders).map(normalizePath).filter(Boolean),
+    emptyFolders: strings(src.emptyFolders)
+      .map(normalizePath)
+      .filter((entry) => Boolean(entry) && pathKey(entry) !== pathKey(UNSORTED)),
     assignments: assignmentsOf(src.assignments),
     styles,
     collapsed: strings(src.collapsed).map((v) => v.toLowerCase()),

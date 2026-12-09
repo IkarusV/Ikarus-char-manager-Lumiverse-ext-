@@ -371,6 +371,22 @@ function eq(name: string, got: unknown, want: unknown): void {
   check('the banner can be zoomed', /FACE_ZOOM_MAX/.test(folders) && /Zoom · /.test(panel))
   check('the icon is separate from the banner', /iconImage/.test(folders) && /Upload an icon/.test(panel))
   check('a folder row scales globally, text and glyph included', /folderScale/.test(prefsSrc) && /calc\(13px \* var\(--icm-fs\)\)/.test(css))
+  // Reported: deleting the last character left an empty "Unsorted" folder behind.
+  // Unsorted is derived from loose cards, so it must never be a stored empty.
+  check('Unsorted is never stored as an empty folder', /pathKey\(entry\) !== pathKey\(UNSORTED\)/.test(folders))
+  check('the tree ignores a stored Unsorted even if an old build wrote one', /!counts\.has\(normalizePath\(path\)\) && pathKey\(path\) !== pathKey\(UNSORTED\)/.test(panel))
+  check('creating a folder refuses to persist Unsorted', /const reserved = pathKey\(path\) === pathKey\(UNSORTED\)/.test(panel))
+  // Reported: a custom icon only showed after picking a base icon first, because
+  // the emoji and the uploaded badge were both kept and drawn together.
+  check('an uploaded icon clears any chosen emoji', /chosenIconImage = dataUrl[\s\S]{0,320}chosenIcon = ''/.test(panel))
+  check('the row never draws an emoji and a badge together', /style\.icon && !style\.iconImage/.test(panel))
+  // The folder area was capped at 34% of the panel, so at a large folder size
+  // only about three banners fit and there was no way to give it more room.
+  check('the folder area has its own height budget', /folderAreaHeight/.test(prefsSrc) && /function clampFolderArea/.test(prefsSrc))
+  check('that budget is applied as a max-height, so the list still scrolls', /list\.style\.maxHeight = `\$\{clampFolderArea/.test(panel))
+  check('the folder area can be dragged taller', /function folderGrip/.test(panel) && /icm-fgrip/.test(css))
+  check('the old percentage cap is gone', !/\.icm-folderlist \{[^}]*max-height: 34%/.test(css))
+  check('a height slider exists in settings too', /Folder area height/.test(panel))
   check('opening a chat pushes the route and nudges the router', /PopStateEvent/.test(api))
   check('there is no second on/off switch to leave off', !/enabled:/.test(frontend))
   check('startup is reported, so a silent failure is visible', /Characters tab ready/.test(frontend))

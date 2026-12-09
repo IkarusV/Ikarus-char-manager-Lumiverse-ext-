@@ -70,7 +70,13 @@ export const PANEL_CSS = `
 .icm-crumb:hover { color: var(--lumiverse-text); background: var(--lumiverse-fill); }
 .icm-crumbs .icm-cur { color: var(--lumiverse-primary); font-weight: 600; }
 .icm-crumbnote { font-size: 11px; color: var(--lumiverse-text-muted,#999); }
-.icm-folderlist { display: flex; flex-direction: column; gap: 1px; flex: 0 0 auto; max-height: 34%; overflow-y: auto; }
+/* Height comes from the setting (a px budget on max-height), so the zone can be
+   made as tall as the user wants instead of being stuck at a third of the panel. */
+.icm-folderlist { display: flex; flex-direction: column; gap: 1px; flex: 0 1 auto; max-height: 260px; overflow-y: auto; }
+.icm-fgrip { flex: 0 0 auto; height: 9px; margin: 1px 10px 0; cursor: ns-resize; border-radius: 999px; position: relative; }
+.icm-fgrip::after { content: ''; position: absolute; left: 50%; top: 4px; width: 44px; height: 2px; transform: translateX(-50%); border-radius: 2px; background: var(--lumiverse-border); opacity: .65; }
+.icm-fgrip:hover::after, .icm-fgrip.icm-fgripdrag::after { background: var(--lumiverse-primary); opacity: 1; }
+.icm-fgrip.icm-fgripdrag { cursor: ns-resize; }
 .icm-frow { --icm-fs: 1; --icm-fh: calc(34px * var(--icm-fs)); position: relative; display: flex; align-items: center; gap: 2px; border-radius: var(--lumiverse-radius); min-height: var(--icm-fh); }
 .icm-frow:hover { background: var(--lumiverse-fill); }
 /* A folder's uploaded banner, drawn behind its own row. Pointer-events off so the

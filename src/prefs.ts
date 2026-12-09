@@ -42,6 +42,14 @@ export interface Prefs {
    */
   folderScale: number
   /**
+   * How tall the folder area is allowed to grow, in px.
+   *
+   * It was a fixed 34% of the panel, which showed barely three banners at a large
+   * folder size and left no way to give the zone more room. A px budget is what
+   * actually caps it; the list still stops short of eating the character grid.
+   */
+  folderAreaHeight: number
+  /**
    * Do not re-layout while the sidebar is being dragged.
    *
    * Chrome repaints the whole panel on every pixel of a drag, and with a few
@@ -67,6 +75,7 @@ export const DEFAULT_PREFS: Prefs = {
   showPath: false,
   perPage: 200,
   folderScale: 1,
+  folderAreaHeight: 260,
   freezeWhileResizing: true,
 }
 
@@ -74,6 +83,16 @@ export const CARD_SIZE_MIN = 72
 export const CARD_SIZE_MAX = 220
 export const FOLDER_SCALE_MIN = 0.9
 export const FOLDER_SCALE_MAX = 3
+/** The folder area's height budget, in px. Generous on purpose: 100% is a cap. */
+export const FOLDER_AREA_MIN = 80
+export const FOLDER_AREA_MAX = 900
+
+/** A folder area height in px, clamped and rounded. */
+export function clampFolderArea(value: unknown): number {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return DEFAULT_PREFS.folderAreaHeight
+  return Math.round(Math.min(FOLDER_AREA_MAX, Math.max(FOLDER_AREA_MIN, n)))
+}
 
 /** A folder height multiplier, clamped and rounded to a tenth. */
 export function clampScale(value: unknown): number {
@@ -103,6 +122,7 @@ export function sanitizePrefs(raw: unknown): Prefs {
     showPath: typeof src.showPath === 'boolean' ? src.showPath : DEFAULT_PREFS.showPath,
     perPage: num(src.perPage, 24, 500, DEFAULT_PREFS.perPage),
     folderScale: clampScale(src.folderScale),
+    folderAreaHeight: clampFolderArea(src.folderAreaHeight),
     freezeWhileResizing:
       typeof src.freezeWhileResizing === 'boolean' ? src.freezeWhileResizing : DEFAULT_PREFS.freezeWhileResizing,
   }
