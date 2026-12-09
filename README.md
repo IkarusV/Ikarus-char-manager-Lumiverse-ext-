@@ -52,7 +52,7 @@ Open the **Characters** tab in the sidebar.
 Right-click any folder row or character card for its full menu.
 
 ### Creating folders where you are
-Inside a folder, a **New folder inside this one** row sits at the bottom of the list. The suggested chips come from the tags of the cards in front of you — so in a folder of Winx cards you get *Stella, Bloom, Musa, Aisha, Flora*. Pick one, press Create, and those cards move in with it. That is the fastest way to go from one big folder to one folder per character.
+Inside a folder, a **New folder inside this one** row sits at the bottom of the list. The suggested chips come from the tags of the cards in front of you so in a folder of Winx cards you get *Stella, Bloom, Musa, Aisha, Flora*. Pick one, press Create, and those cards move in with it. That is the fastest way to go from one big folder to one folder per character.
 
 <img src="docs/new-folder.png" width="600" alt="New folder: tag suggestions, and the move-matching-cards checkbox">
 
