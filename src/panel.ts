@@ -39,13 +39,13 @@ import {
 } from './prefs'
 import {
   createFolder,
+  dropFoldersFromHost,
   fileUnsorted,
   listCharacters,
   listChats,
   listFavourites,
   listFolders,
   openCharacterChat,
-  removeFolder,
   setFavourite,
   setManyFolders,
   type CharacterRecord,
@@ -75,6 +75,12 @@ interface State {
   settings: PanelSettings
   prefs: Prefs
   characters: CharacterRecord[]
+  /**
+   * Every character as this panel sees it: its own sub-folder assignment
+   * (`state.settings.assignments`) folded into the host's real folder, so the
+   * whole panel can keep working with one path per card.
+   */
+  cards: CharacterRecord[]
   folders: string[]
   favourites: Set<string>
   /** Newest chat name + time per character, filled lazily. */
@@ -105,6 +111,7 @@ export function mountPanel(
     settings: sanitizePanelSettings(initial.settings),
     prefs: sanitizePrefs(initial.prefs),
     characters: [],
+    cards: [],
     folders: [],
     favourites: new Set(),
     chats: new Map(),
@@ -209,6 +216,7 @@ export function mountPanel(
     try {
       const [characters, folders, favourites] = await Promise.all([listCharacters(), listFolders(), listFavourites()])
       state.characters = characters
+      state.cards = materialise(characters)
       state.folders = folders
       state.favourites = new Set(favourites)
       state.page = 0
@@ -219,10 +227,100 @@ export function mountPanel(
       paint()
     }
     void loadChats()
-    // After the first paint, file anything the host still has loose.
+    // After the first paint: undo what older versions wrote into the host's own
+    // folder list, and put back any card they stranded in an invented folder.
     if (!filedOnce) {
       filedOnce = true
+      void unpolluteHostFolders().then(() => rescueOrphans())
       void fileLooseCharacters()
+    }
+  }
+
+  /**
+   * Undo the nested rows this extension used to write into the host's folder
+   * list.
+   *
+   * Every `A/B` entry there was ours: the host's own create-folder button refuses
+   * nested names, and it never nested anything itself. They show up as flat rows
+   * in the native tab, so they are removed once, silently, on first load. A
+   * flat name is left alone, because a person may well have made it by hand.
+   */
+  async function unpolluteHostFolders(): Promise<void> {
+    const nested = state.folders.filter((entry) => entry.includes('/'))
+    if (!nested.length) return
+    try {
+      const removed = await dropFoldersFromHost(nested)
+      if (removed) {
+        state.folders = state.folders.filter((entry) => !entry.includes('/'))
+        paint()
+      }
+    } catch {
+      /* never block the panel over a cleanup */
+    }
+  }
+
+  /**
+   * Put back the characters an earlier version of this extension stranded.
+   *
+   * It used to file cards by putting them in a folder *it* invented, and it also
+   * wrote those invented names into the host's own folder list. Both were wrong:
+   * the only folder structure this panel owns is `emptyFolders`, which the host
+   * never reads. A side effect of fixing that is that a card left in
+   * `Cartoon/winxClub/Stella`, where `Cartoon/winxClub` is a real folder and
+   * `Stella` was ours alone, would never appear in the native tab again.
+   *
+   * So on first load, any card sitting in a subfolder that has no host folder of
+   * its own is moved up to the nearest real host folder, and the notice says
+   * exactly how many and where to. Only runs when the host list shows no nested
+   * names at all, i.e. only for libraries this bug touched.
+   */
+  /**
+   * Adopt the cards an earlier version stranded in a folder of its own making.
+   *
+   * Before assignments existed, this panel filed a card by writing
+   * `Cartoon/WinxClub/Stella` into the host — a folder name Lumiverse itself
+   * cannot make, and one it then lists as a flat row. Those cards belong back in
+   * the real host folder, with `WinxClub/Stella` kept as *our* assignment, so the
+   * layout survives and the host is clean again.
+   *
+   * Runs once, and only when the host list shows no nested names of its own.
+   */
+  async function rescueOrphans(): Promise<void> {
+    const host = new Set(state.folders.filter((entry) => !entry.includes('/')).map((entry) => pathKey(entry)))
+    if (!host.size) return
+    const stranded = new Map<string, { host: string; sub: string; ids: string[] }>()
+    for (const character of state.characters) {
+      const folder = normalizePath(String(character.folder ?? ''))
+      if (!folder || !folder.includes('/')) continue
+      const segments = segmentsOf(folder)
+      // Walk up until a segment run IS a real host folder.
+      let cut = 0
+      for (let at = segments.length; at > 0; at--) {
+        if (host.has(pathKey(segments.slice(0, at).join('/')))) {
+          cut = at
+          break
+        }
+      }
+      if (!cut || cut === segments.length) continue
+      const target = segments.slice(0, cut).join('/')
+      const sub = segments.slice(cut).join('/')
+      const key = `${pathKey(target)}|${pathKey(sub)}`
+      const entry = stranded.get(key) ?? { host: target, sub, ids: [] }
+      entry.ids.push(character.id)
+      stranded.set(key, entry)
+    }
+    if (!stranded.size) return
+    const total = [...stranded.values()].reduce((sum, entry) => sum + entry.ids.length, 0)
+    try {
+      for (const entry of stranded.values()) {
+        await setManyFolders(entry.ids, entry.host)
+        assign(entry.ids, entry.sub)
+      }
+      state.notice = `Moved ${total} character(s) back into their real Lumiverse folder, keeping the nested placement in this panel.`
+      await reload()
+    } catch (error) {
+      state.error = `Could not move stranded characters back: ${String((error as Error)?.message ?? error)}`
+      paint()
     }
   }
 
@@ -250,9 +348,38 @@ export function mountPanel(
 
   // ------------------------------------------------------------- the tree ----
 
+  /**
+   * The panel's own view of every character.
+   *
+   * A card's path here is its real host folder plus the sub-folder this panel
+   * assigned to it. The host is never told about the second part, which is what
+   * keeps the native Characters tab flat and usable: `Cartoon/WinxClub/Stella`
+   * exists for us, `Cartoon` is all the host ever sees.
+   */
+  function materialise(characters: CharacterRecord[]): CharacterRecord[] {
+    const map = state.settings.assignments
+    return characters.map((character) => {
+      const base = normalizePath(String(character.folder ?? ''))
+      const sub = String(map[character.id] ?? '').trim()
+      if (!sub) return { ...character, folder: base }
+      return { ...character, folder: normalizePath([base, sub].filter(Boolean).join('/')) }
+    })
+  }
+
+  /** Remember where a card sits in this panel, without writing it to the host. */
+  function assign(ids: string[], sub: string): void {
+    const map = { ...state.settings.assignments }
+    for (const id of ids) {
+      if (sub) map[id] = sub
+      else delete map[id]
+    }
+    state.settings.assignments = map
+    saveSettings({ assignments: map })
+  }
+
   function tree(): FolderNode[] {
     const counts = new Map<string, number>()
-    for (const character of state.characters) {
+    for (const character of state.cards) {
       // An unfiled character counts under `Unsorted`, never at the top level.
       const folder = homeFolder(character.folder)
       counts.set(folder, (counts.get(folder) ?? 0) + 1)
@@ -325,7 +452,7 @@ export function mountPanel(
       favouritesOnly: state.favouritesOnly,
       favourites: state.favourites,
     }
-    const list = state.characters.filter((character) => matches(character, filter))
+    const list = state.cards.filter((character) => matches(character, filter))
     // `most_chats` is not a character field (it lives in the chat counts), so it
     // sorts here and skips the generic pass; everything else uses sortList.
     let sorted: CharacterRecord[]
@@ -614,7 +741,7 @@ export function mountPanel(
 
   function paintTagMenu(): void {
     const menu = el('div', 'icm-tagmenu')
-    const tags = tagIndex(state.characters)
+    const tags = tagIndex(state.cards)
     if (!tags.length) {
       menu.appendChild(el('div', 'icm-hint', 'No tags in your library.'))
       root.appendChild(menu)
@@ -1168,7 +1295,7 @@ export function mountPanel(
         run: () => {
           state.batch = true
           state.folder = path
-          for (const character of state.characters) {
+          for (const character of state.cards) {
             if (pathKey(character.folder) === pathKey(path) || isInside(character.folder, path)) {
               state.selection.add(character.id)
             }
@@ -1459,7 +1586,7 @@ export function mountPanel(
         openFolder(path)
         return
       }
-      await createFolder(path)
+      // The folder lives in this panel's settings only (see createFolder).
       if (!state.settings.emptyFolders.some((entry) => pathKey(entry) === pathKey(path))) {
         state.settings.emptyFolders = [...state.settings.emptyFolders, path]
         saveSettings({ emptyFolders: state.settings.emptyFolders })
@@ -1489,20 +1616,26 @@ export function mountPanel(
   async function fileMatching(parent: string, target: string): Promise<number> {
     const leaf = (target.split('/').filter(Boolean).pop() ?? '').toLowerCase()
     if (!leaf) return 0
-    const pool = state.characters.filter((character) => {
-      const folder = String(character.folder ?? '')
-      if (parent) return pathKey(folder) === pathKey(parent)
-      return isInside(UNSORTED, folder) || !normalizePath(folder)
-    })
+    // The parent has to be a real folder first, or on first run everything loose
+    // in the library would be pulled into the brand new folder.
+    if (!parent) return 0
+    const parentIsReal = state.folders.some((entry) => pathKey(entry) === pathKey(parent))
+      || state.cards.some((character) => pathKey(character.folder) === pathKey(parent))
+    if (!parentIsReal) return 0
+    const isBrowsing = !state.query.trim() && state.folder !== null && pathKey(state.folder) === pathKey(parent)
+    const pool = isBrowsing
+      ? state.cards.filter((character) => pathKey(character.folder) === pathKey(parent))
+      : []
     const picked = pool.filter((character) => (
       character.name.trim().toLowerCase() === leaf
       || String(character.creator ?? '').trim().toLowerCase() === leaf
       || character.tags.some((tag) => tag.trim().toLowerCase() === leaf)
     ))
     if (!picked.length) return 0
-    const result = await setManyFolders(picked.map((character) => character.id), target)
-    if (result.moved) await reload()
-    return result.moved
+    // Goes through runMove, so the new sub-folder stays ours and the host keeps
+    // its flat folder.
+    await runMove(picked.map((character) => ({ id: character.id, to: target })), '')
+    return picked.length
   }
 
   async function editFolderStyle(path: string): Promise<void> {
@@ -1619,7 +1752,7 @@ export function mountPanel(
       return
     }
     const plan = planRename(
-      state.characters.map((character) => ({ id: character.id, folder: character.folder })),
+      state.cards.map((character) => ({ id: character.id, folder: character.folder })),
       path,
       target,
     )
@@ -1640,7 +1773,7 @@ export function mountPanel(
   }
 
   async function deleteFolder(path: string): Promise<void> {
-    const members = state.characters.filter(
+    const members = state.cards.filter(
       (character) => pathKey(character.folder) === pathKey(path) || isInside(character.folder, path),
     )
     const message = members.length
@@ -1650,13 +1783,8 @@ export function mountPanel(
     if (members.length) {
       await runMove(members.map((character) => ({ id: character.id, to: parentOf(character.folder) })), '')
     }
-    try {
-      for (const folder of state.folders) {
-        if (pathKey(folder) === pathKey(path) || isInside(folder, path)) await removeFolder(folder)
-      }
-    } catch (error) {
-      state.error = `Could not remove the folder entry: ${String((error as Error)?.message ?? error)}`
-    }
+    // Delete the folder in this panel only. `removeFolder` is deliberately not
+    // used: it edits the host's own list, and we never write there.
     state.settings.emptyFolders = state.settings.emptyFolders.filter(
       (entry) => pathKey(entry) !== pathKey(path) && !isInside(entry, path),
     )
@@ -1676,27 +1804,75 @@ export function mountPanel(
     })
   }
 
+  /**
+   * Move cards to a path as this panel understands it.
+   *
+   * `to` may be nested (`Cartoon/WinxClub/Stella`) but the host must only ever
+   * receive a real, flat folder. So the move is split: the part of `to` that is
+   * a host folder becomes `character.folder` (one write, the kind the character
+   * editor does), and whatever is left over goes into this panel's
+   * `assignments`. Nesting stays ours; the native tab stays flat.
+   */
   async function runMove(moves: Array<{ id: string; to: string }>, done: string): Promise<void> {
-    const byTarget = new Map<string, string[]>()
-    for (const move of moves) {
-      const list = byTarget.get(move.to) ?? []
-      list.push(move.id)
-      byTarget.set(move.to, list)
+    const known = new Set<string>()
+    for (const entry of state.folders) if (!entry.includes('/')) known.add(pathKey(entry))
+    // A card's own folder is real too, even if the list never mentioned it.
+    for (const character of state.characters) {
+      const folder = normalizePath(String(character.folder ?? ''))
+      if (folder && !folder.includes('/')) known.add(pathKey(folder))
     }
+    const split = (to: string): { host: string; sub: string } => {
+      const path = normalizePath(to)
+      if (!path) return { host: '', sub: '' }
+      const segments = segmentsOf(path)
+      for (let cut = segments.length; cut > 0; cut--) {
+        const head = segments.slice(0, cut).join('/')
+        if (known.has(pathKey(head)) || cut === 1) {
+          return { host: head, sub: segments.slice(cut).join('/') }
+        }
+      }
+      return { host: path, sub: '' }
+    }
+
+    const byHost = new Map<string, string[]>()
+    for (const move of moves) {
+      const { host } = split(move.to)
+      const list = byHost.get(host) ?? []
+      list.push(move.id)
+      byHost.set(host, list)
+    }
+
     let moved = 0
     const failures: string[] = []
-    for (const [target, ids] of byTarget) {
-      const result = await setManyFolders(ids, target, (n, total) => {
-        if (total > 1) {
-          state.busy = `Moving ${moved + n} / ${moves.length}…`
-          const line = root.querySelector('.icm-busy')
-          if (line) line.textContent = state.busy
-          else paint()
-        }
+    for (const [host, ids] of byHost) {
+      // Only write the host when the real folder actually changes: a card moving
+      // between two sub-folders of the same folder needs no host call at all.
+      const needsWrite = ids.filter((id) => {
+        const current = state.characters.find((character) => character.id === id)
+        return pathKey(String(current?.folder ?? '')) !== pathKey(host)
       })
-      moved += result.moved
-      if (result.failed.length) failures.push(result.failed[0].reason)
+      if (!needsWrite.length) {
+        moved += ids.length
+      } else {
+        const result = await setManyFolders(needsWrite, host, (n, total) => {
+          if (total > 1) {
+            state.busy = `Moving ${moved + n} / ${moves.length}…`
+            const line = root.querySelector('.icm-busy')
+            if (line) line.textContent = state.busy
+            else paint()
+          }
+        })
+        moved += result.moved + (ids.length - needsWrite.length)
+        if (result.failed.length) failures.push(result.failed[0].reason)
+      }
     }
+
+    // Then record our own side of it: the leftover part of the path.
+    for (const move of moves) {
+      const { host, sub } = split(move.to)
+      assign([move.id], host ? sub : '')
+    }
+
     state.busy = ''
     state.selection.clear()
     await reload()

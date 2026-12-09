@@ -32,6 +32,14 @@ export interface FolderStyle {
 export interface PanelSettings {
   /** Extra folders that exist but hold nothing yet. */
   emptyFolders: string[]
+  /**
+   * Which sub-folder each character sits in, **as this panel sees it**.
+   *
+   * The host's `character.folder` stays the real, flat folder, so the native
+   * Characters tab never grows a row per nested path we invent. A card in
+   * `Cartoon/WinxClub/Stella` here is `Cartoon` to the host.
+   */
+  assignments: Record<string, string>
   styles: Record<string, FolderStyle>
   /** Collapsed paths, lower-cased. */
   collapsed: string[]
@@ -43,6 +51,7 @@ export interface PanelSettings {
 
 export const DEFAULT_PANEL_SETTINGS: PanelSettings = {
   emptyFolders: [],
+  assignments: {},
   styles: {},
   collapsed: [],
   current: '',
@@ -294,8 +303,19 @@ export function sanitizePanelSettings(raw: unknown): PanelSettings {
   }
   const strings = (value: unknown): string[] =>
     Array.isArray(value) ? [...new Set(value.filter((v): v is string => typeof v === 'string' && v.trim().length > 0))] : []
+  const assignmentsOf = (value: unknown): Record<string, string> => {
+    const out: Record<string, string> = {}
+    if (!value || typeof value !== 'object') return out
+    for (const [id, sub] of Object.entries(value as Record<string, unknown>)) {
+      if (!id || typeof sub !== 'string') continue
+      const clean = normalizePath(sub)
+      if (clean) out[id] = clean
+    }
+    return out
+  }
   return {
     emptyFolders: strings(src.emptyFolders).map(normalizePath).filter(Boolean),
+    assignments: assignmentsOf(src.assignments),
     styles,
     collapsed: strings(src.collapsed).map((v) => v.toLowerCase()),
     current: typeof src.current === 'string' ? normalizePath(src.current) : '',

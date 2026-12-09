@@ -303,6 +303,7 @@ function eq(name: string, got: unknown, want: unknown): void {
   const repo = join(import.meta.dir, '..')
   const panel = readFileSync(join(repo, 'src', 'panel.ts'), 'utf8')
   const api = readFileSync(join(repo, 'src', 'api.ts'), 'utf8')
+  const folders = readFileSync(join(repo, 'src', 'folders.ts'), 'utf8')
   const page = readFileSync(join(repo, 'src', 'page.ts'), 'utf8')
   const frontend = readFileSync(join(repo, 'src', 'frontend.ts'), 'utf8')
 
@@ -326,8 +327,26 @@ function eq(name: string, got: unknown, want: unknown): void {
   check('selection is visible', /icm-tick/.test(panel))
   check('writes use the host session API', /credentials: 'include'/.test(api) && /method: 'PUT'/.test(api))
   check('a write is verified by reading it back', /the folder stayed/.test(api))
-  check('folder creation goes through the host setting', /settings\/characterFolders/.test(api))
-  check('folder creation announces itself to the host', /lumiverse:folders-updated/.test(api))
+  // ONE-WAY. The host's own tab lists `storedFolders ∪ every folder found on a
+  // character` (frontend/src/hooks/useFolders.ts), flat, with no nesting. If we
+  // wrote our nested paths into `characterFolders`, a tidy library here would
+  // fill the native tab with `Cartoon/WinxClub/Stella` rows. So: we read it,
+  // never write it.
+  const createBody = (api.match(/export function createFolder[\s\S]*?\n}/) ?? [''])[0]
+  check('creating a folder does not write the host folder list', createBody.length > 0 && !/request\(/.test(createBody) && !/characterFolders/.test(createBody))
+  check('creating a folder is local and synchronous', /export function createFolder\(path: string\): Promise<boolean>/.test(api))
+  check('a host publish path exists but refuses nested names', /export async function publishFolderToHost[\s\S]{0,220}clean\.includes\('\/'\)/.test(api))
+  check('nested rows written by older versions get cleaned up', /function unpolluteHostFolders/.test(panel) && /export async function dropFoldersFromHost/.test(api))
+  check('the cleanup spares flat names, which a person may have made by hand', /entry\.includes\('\/'\)/.test(panel))
+  check('deleting a folder no longer edits the host list', !/removeFolder\s*\(/.test(panel) && !/export async function removeFolder/.test(api))
+  check('folders this panel creates are private to it', /emptyFolders = \[\.\.\.state\.settings\.emptyFolders, path\]/.test(panel))
+  // The real invariant: the host must never see a nested folder, because it
+  // lists `storedFolders ∪ every character's folder` as one flat column.
+  check('a card\'s sub-folder is stored by the panel, not in the host', /assignments: Record<string, string>/.test(folders) && /function materialise/.test(panel) && /function assign\(ids: string\[\], sub: string\)/.test(panel))
+  check('moves split the path into a real host folder plus our sub-folder', /const split = \(to: string\): \{ host: string; sub: string \}/.test(panel))
+  check('a move that stays inside one folder never calls the host', /pathKey\(String\(current\?\.folder \?\? ''\)\) !== pathKey\(host\)/.test(panel))
+  check('the panel reads its own view of the library', /state\.cards\.filter\(\(character\) => matches\(character, filter\)\)/.test(panel))
+  check('assignments are sanitised on load', /const assignmentsOf = \(value: unknown\)/.test(folders))
   check('opening a chat pushes the route and nudges the router', /PopStateEvent/.test(api))
   check('there is no second on/off switch to leave off', !/enabled:/.test(frontend))
   check('startup is reported, so a silent failure is visible', /Characters tab ready/.test(frontend))

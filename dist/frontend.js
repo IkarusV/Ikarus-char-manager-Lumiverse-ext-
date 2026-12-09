@@ -63,6 +63,7 @@ function registerPanelPage(factory) {
 // src/folders.ts
 var DEFAULT_PANEL_SETTINGS = {
   emptyFolders: [],
+  assignments: {},
   styles: {},
   collapsed: [],
   current: "",
@@ -232,8 +233,22 @@ function sanitizePanelSettings(raw) {
     }
   }
   const strings = (value) => Array.isArray(value) ? [...new Set(value.filter((v) => typeof v === "string" && v.trim().length > 0))] : [];
+  const assignmentsOf = (value) => {
+    const out = {};
+    if (!value || typeof value !== "object")
+      return out;
+    for (const [id, sub] of Object.entries(value)) {
+      if (!id || typeof sub !== "string")
+        continue;
+      const clean = normalizePath(sub);
+      if (clean)
+        out[id] = clean;
+    }
+    return out;
+  };
   return {
     emptyFolders: strings(src.emptyFolders).map(normalizePath).filter(Boolean),
+    assignments: assignmentsOf(src.assignments),
     styles,
     collapsed: strings(src.collapsed).map((v) => v.toLowerCase()),
     current: typeof src.current === "string" ? normalizePath(src.current) : "",
@@ -436,31 +451,23 @@ async function listFolders() {
     return [];
   }
 }
-async function createFolder(path) {
-  const clean = String(path ?? "").trim();
-  if (!clean)
-    return false;
-  const existing = await listFolders();
-  if (existing.some((entry) => entry.toLowerCase() === clean.toLowerCase()))
-    return true;
-  await request("/settings/characterFolders", {
-    method: "PUT",
-    body: JSON.stringify({ value: [...existing, clean] })
-  });
-  window.dispatchEvent(new CustomEvent("lumiverse:folders-updated", {
-    detail: { settingsKey: "characterFolders", folders: [...existing, clean] }
-  }));
-  return true;
+function createFolder(path) {
+  return Promise.resolve(String(path ?? "").trim().length > 0);
 }
-async function removeFolder(path) {
+async function dropFoldersFromHost(paths) {
+  const drop = new Set(paths.map((entry) => String(entry).toLowerCase()).filter(Boolean));
+  if (!drop.size)
+    return 0;
   const existing = await listFolders();
-  const next = existing.filter((entry) => entry.toLowerCase() !== String(path).toLowerCase());
-  if (next.length === existing.length)
-    return;
+  const next = existing.filter((entry) => !drop.has(entry.toLowerCase()));
+  const removed = existing.length - next.length;
+  if (!removed)
+    return 0;
   await request("/settings/characterFolders", { method: "PUT", body: JSON.stringify({ value: next }) });
   window.dispatchEvent(new CustomEvent("lumiverse:folders-updated", {
     detail: { settingsKey: "characterFolders", folders: next }
   }));
+  return removed;
 }
 async function setCharacterFolder(id, folder) {
   const clean = String(folder ?? "").trim();
@@ -576,6 +583,7 @@ function mountPanel(saveSettings, savePrefs, initial) {
     settings: sanitizePanelSettings(initial.settings),
     prefs: sanitizePrefs(initial.prefs),
     characters: [],
+    cards: [],
     folders: [],
     favourites: new Set,
     chats: new Map,
@@ -665,6 +673,7 @@ function mountPanel(saveSettings, savePrefs, initial) {
     try {
       const [characters, folders, favourites] = await Promise.all([listCharacters(), listFolders(), listFavourites()]);
       state.characters = characters;
+      state.cards = materialise(characters);
       state.folders = folders;
       state.favourites = new Set(favourites);
       state.page = 0;
@@ -677,7 +686,61 @@ function mountPanel(saveSettings, savePrefs, initial) {
     loadChats();
     if (!filedOnce) {
       filedOnce = true;
+      unpolluteHostFolders().then(() => rescueOrphans());
       fileLooseCharacters();
+    }
+  }
+  async function unpolluteHostFolders() {
+    const nested = state.folders.filter((entry) => entry.includes("/"));
+    if (!nested.length)
+      return;
+    try {
+      const removed = await dropFoldersFromHost(nested);
+      if (removed) {
+        state.folders = state.folders.filter((entry) => !entry.includes("/"));
+        paint();
+      }
+    } catch {}
+  }
+  async function rescueOrphans() {
+    const host = new Set(state.folders.filter((entry) => !entry.includes("/")).map((entry) => pathKey(entry)));
+    if (!host.size)
+      return;
+    const stranded = new Map;
+    for (const character of state.characters) {
+      const folder = normalizePath(String(character.folder ?? ""));
+      if (!folder || !folder.includes("/"))
+        continue;
+      const segments = segmentsOf(folder);
+      let cut = 0;
+      for (let at = segments.length;at > 0; at--) {
+        if (host.has(pathKey(segments.slice(0, at).join("/")))) {
+          cut = at;
+          break;
+        }
+      }
+      if (!cut || cut === segments.length)
+        continue;
+      const target = segments.slice(0, cut).join("/");
+      const sub = segments.slice(cut).join("/");
+      const key = `${pathKey(target)}|${pathKey(sub)}`;
+      const entry = stranded.get(key) ?? { host: target, sub, ids: [] };
+      entry.ids.push(character.id);
+      stranded.set(key, entry);
+    }
+    if (!stranded.size)
+      return;
+    const total = [...stranded.values()].reduce((sum, entry) => sum + entry.ids.length, 0);
+    try {
+      for (const entry of stranded.values()) {
+        await setManyFolders(entry.ids, entry.host);
+        assign(entry.ids, entry.sub);
+      }
+      state.notice = `Moved ${total} character(s) back into their real Lumiverse folder, keeping the nested placement in this panel.`;
+      await reload();
+    } catch (error) {
+      state.error = `Could not move stranded characters back: ${String(error?.message ?? error)}`;
+      paint();
     }
   }
   async function loadChats() {
@@ -702,9 +765,30 @@ function mountPanel(saveSettings, savePrefs, initial) {
     if (!disposed)
       paint();
   }
+  function materialise(characters) {
+    const map = state.settings.assignments;
+    return characters.map((character) => {
+      const base = normalizePath(String(character.folder ?? ""));
+      const sub = String(map[character.id] ?? "").trim();
+      if (!sub)
+        return { ...character, folder: base };
+      return { ...character, folder: normalizePath([base, sub].filter(Boolean).join("/")) };
+    });
+  }
+  function assign(ids, sub) {
+    const map = { ...state.settings.assignments };
+    for (const id of ids) {
+      if (sub)
+        map[id] = sub;
+      else
+        delete map[id];
+    }
+    state.settings.assignments = map;
+    saveSettings({ assignments: map });
+  }
   function tree() {
     const counts = new Map;
-    for (const character of state.characters) {
+    for (const character of state.cards) {
       const folder = homeFolder(character.folder);
       counts.set(folder, (counts.get(folder) ?? 0) + 1);
     }
@@ -769,7 +853,7 @@ function mountPanel(saveSettings, savePrefs, initial) {
       favouritesOnly: state.favouritesOnly,
       favourites: state.favourites
     };
-    const list = state.characters.filter((character) => matches(character, filter));
+    const list = state.cards.filter((character) => matches(character, filter));
     let sorted;
     if (state.prefs.sort === "most_chats") {
       const dir = state.prefs.direction === "desc" ? -1 : 1;
@@ -1021,7 +1105,7 @@ function mountPanel(saveSettings, savePrefs, initial) {
   }
   function paintTagMenu() {
     const menu = el("div", "icm-tagmenu");
-    const tags = tagIndex(state.characters);
+    const tags = tagIndex(state.cards);
     if (!tags.length) {
       menu.appendChild(el("div", "icm-hint", "No tags in your library."));
       root.appendChild(menu);
@@ -1545,7 +1629,7 @@ function mountPanel(saveSettings, savePrefs, initial) {
         run: () => {
           state.batch = true;
           state.folder = path;
-          for (const character of state.characters) {
+          for (const character of state.cards) {
             if (pathKey(character.folder) === pathKey(path) || isInside(character.folder, path)) {
               state.selection.add(character.id);
             }
@@ -1799,7 +1883,6 @@ function mountPanel(saveSettings, savePrefs, initial) {
         openFolder(path);
         return;
       }
-      await createFolder(path);
       if (!state.settings.emptyFolders.some((entry) => pathKey(entry) === pathKey(path))) {
         state.settings.emptyFolders = [...state.settings.emptyFolders, path];
         saveSettings({ emptyFolders: state.settings.emptyFolders });
@@ -1816,19 +1899,18 @@ function mountPanel(saveSettings, savePrefs, initial) {
     const leaf = (target.split("/").filter(Boolean).pop() ?? "").toLowerCase();
     if (!leaf)
       return 0;
-    const pool = state.characters.filter((character) => {
-      const folder = String(character.folder ?? "");
-      if (parent)
-        return pathKey(folder) === pathKey(parent);
-      return isInside(UNSORTED, folder) || !normalizePath(folder);
-    });
+    if (!parent)
+      return 0;
+    const parentIsReal = state.folders.some((entry) => pathKey(entry) === pathKey(parent)) || state.cards.some((character) => pathKey(character.folder) === pathKey(parent));
+    if (!parentIsReal)
+      return 0;
+    const isBrowsing = !state.query.trim() && state.folder !== null && pathKey(state.folder) === pathKey(parent);
+    const pool = isBrowsing ? state.cards.filter((character) => pathKey(character.folder) === pathKey(parent)) : [];
     const picked = pool.filter((character) => character.name.trim().toLowerCase() === leaf || String(character.creator ?? "").trim().toLowerCase() === leaf || character.tags.some((tag) => tag.trim().toLowerCase() === leaf));
     if (!picked.length)
       return 0;
-    const result = await setManyFolders(picked.map((character) => character.id), target);
-    if (result.moved)
-      await reload();
-    return result.moved;
+    await runMove(picked.map((character) => ({ id: character.id, to: target })), "");
+    return picked.length;
   }
   async function editFolderStyle(path) {
     const current = styleOf(state.settings.styles, path);
@@ -1941,7 +2023,7 @@ function mountPanel(saveSettings, savePrefs, initial) {
       paint();
       return;
     }
-    const plan = planRename(state.characters.map((character) => ({ id: character.id, folder: character.folder })), path, target);
+    const plan = planRename(state.cards.map((character) => ({ id: character.id, folder: character.folder })), path, target);
     if (plan.length) {
       await runMove(plan.map((entry) => ({ id: entry.id, to: entry.to })), `Renamed to ${target}`);
     }
@@ -1953,7 +2035,7 @@ function mountPanel(saveSettings, savePrefs, initial) {
     await reload();
   }
   async function deleteFolder(path) {
-    const members = state.characters.filter((character) => pathKey(character.folder) === pathKey(path) || isInside(character.folder, path));
+    const members = state.cards.filter((character) => pathKey(character.folder) === pathKey(path) || isInside(character.folder, path));
     const message = members.length ? `Delete “${path}”?
 
 ${members.length} character(s) move to “${parentOf(path) || "no folder"}”. No character is deleted.` : `Delete the empty folder “${path}”?`;
@@ -1961,14 +2043,6 @@ ${members.length} character(s) move to “${parentOf(path) || "no folder"}”. N
       return;
     if (members.length) {
       await runMove(members.map((character) => ({ id: character.id, to: parentOf(character.folder) })), "");
-    }
-    try {
-      for (const folder of state.folders) {
-        if (pathKey(folder) === pathKey(path) || isInside(folder, path))
-          await removeFolder(folder);
-      }
-    } catch (error) {
-      state.error = `Could not remove the folder entry: ${String(error?.message ?? error)}`;
     }
     state.settings.emptyFolders = state.settings.emptyFolders.filter((entry) => pathKey(entry) !== pathKey(path) && !isInside(entry, path));
     const styles = { ...state.settings.styles };
@@ -1987,28 +2061,63 @@ ${members.length} character(s) move to “${parentOf(path) || "no folder"}”. N
     });
   }
   async function runMove(moves, done) {
-    const byTarget = new Map;
+    const known = new Set;
+    for (const entry of state.folders)
+      if (!entry.includes("/"))
+        known.add(pathKey(entry));
+    for (const character of state.characters) {
+      const folder = normalizePath(String(character.folder ?? ""));
+      if (folder && !folder.includes("/"))
+        known.add(pathKey(folder));
+    }
+    const split = (to) => {
+      const path = normalizePath(to);
+      if (!path)
+        return { host: "", sub: "" };
+      const segments = segmentsOf(path);
+      for (let cut = segments.length;cut > 0; cut--) {
+        const head = segments.slice(0, cut).join("/");
+        if (known.has(pathKey(head)) || cut === 1) {
+          return { host: head, sub: segments.slice(cut).join("/") };
+        }
+      }
+      return { host: path, sub: "" };
+    };
+    const byHost = new Map;
     for (const move of moves) {
-      const list = byTarget.get(move.to) ?? [];
+      const { host } = split(move.to);
+      const list = byHost.get(host) ?? [];
       list.push(move.id);
-      byTarget.set(move.to, list);
+      byHost.set(host, list);
     }
     let moved = 0;
     const failures = [];
-    for (const [target, ids] of byTarget) {
-      const result = await setManyFolders(ids, target, (n, total) => {
-        if (total > 1) {
-          state.busy = `Moving ${moved + n} / ${moves.length}…`;
-          const line = root.querySelector(".icm-busy");
-          if (line)
-            line.textContent = state.busy;
-          else
-            paint();
-        }
+    for (const [host, ids] of byHost) {
+      const needsWrite = ids.filter((id) => {
+        const current = state.characters.find((character) => character.id === id);
+        return pathKey(String(current?.folder ?? "")) !== pathKey(host);
       });
-      moved += result.moved;
-      if (result.failed.length)
-        failures.push(result.failed[0].reason);
+      if (!needsWrite.length) {
+        moved += ids.length;
+      } else {
+        const result = await setManyFolders(needsWrite, host, (n, total) => {
+          if (total > 1) {
+            state.busy = `Moving ${moved + n} / ${moves.length}…`;
+            const line = root.querySelector(".icm-busy");
+            if (line)
+              line.textContent = state.busy;
+            else
+              paint();
+          }
+        });
+        moved += result.moved + (ids.length - needsWrite.length);
+        if (result.failed.length)
+          failures.push(result.failed[0].reason);
+      }
+    }
+    for (const move of moves) {
+      const { host, sub } = split(move.to);
+      assign([move.id], host ? sub : "");
     }
     state.busy = "";
     state.selection.clear();

@@ -100,10 +100,31 @@ export async function listFolders(): Promise<string[]> {
   }
 }
 
-/** Create a folder in the host list so its own browser sees it too. */
-export async function createFolder(path: string): Promise<boolean> {
+/**
+ * Create a folder **in this panel only**.
+ *
+ * One-way by design: we read the host's folder list, we never write to it.
+ *
+ * The host's own character tab builds its list from `storedFolders ∪ every
+ * folder found on a character` (frontend/src/hooks/useFolders.ts), so anything
+ * we PUT into `characterFolders` shows up there forever, as a flat row, with no
+ * nesting. A library that looks tidy here would turn the native tab into a wall
+ * of `Cartoon/WinxClub/Stella` entries. Our own empties live in the panel's
+ * settings (`emptyFolders`) instead, which the host never reads.
+ */
+export function createFolder(path: string): Promise<boolean> {
+  return Promise.resolve(String(path ?? '').trim().length > 0)
+}
+
+/**
+ * Publish a folder name to the host's own list — opt-in only.
+ *
+ * The one legitimate use is a flat, top-level name you actually want to see in
+ * the native tab and its dropdowns. Anything containing `/` must never go here.
+ */
+export async function publishFolderToHost(path: string): Promise<boolean> {
   const clean = String(path ?? '').trim()
-  if (!clean) return false
+  if (!clean || clean.includes('/')) return false
   const existing = await listFolders()
   if (existing.some((entry) => entry.toLowerCase() === clean.toLowerCase())) return true
   await request('/settings/characterFolders', {
@@ -117,15 +138,25 @@ export async function createFolder(path: string): Promise<boolean> {
   return true
 }
 
-/** Remove a folder from the host list (characters are moved by the caller). */
-export async function removeFolder(path: string): Promise<void> {
+/**
+ * Remove names from the host's own folder list.
+ *
+ * Used only to undo the mess this extension used to make: nested paths written
+ * into `characterFolders`. Characters are untouched — a character's folder
+ * string stays valid whether or not the list mentions it.
+ */
+export async function dropFoldersFromHost(paths: string[]): Promise<number> {
+  const drop = new Set(paths.map((entry) => String(entry).toLowerCase()).filter(Boolean))
+  if (!drop.size) return 0
   const existing = await listFolders()
-  const next = existing.filter((entry) => entry.toLowerCase() !== String(path).toLowerCase())
-  if (next.length === existing.length) return
+  const next = existing.filter((entry) => !drop.has(entry.toLowerCase()))
+  const removed = existing.length - next.length
+  if (!removed) return 0
   await request('/settings/characterFolders', { method: 'PUT', body: JSON.stringify({ value: next }) })
   window.dispatchEvent(new CustomEvent('lumiverse:folders-updated', {
     detail: { settingsKey: 'characterFolders', folders: next },
   }))
+  return removed
 }
 
 /**
