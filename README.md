@@ -1,6 +1,6 @@
 # Ikarus Char Manager
 
-A **Lumiverse extension** that turns your character library into a real one. Nested folders, a breadcrumb, per-folder icons and colours, one-click organisation by tag — in its own sidebar tab, with the host's own browser left untouched.
+A **Lumiverse extension** that turns your character library into a real one. Nested folders, a breadcrumb, per-folder icons and colours, one-click organisation by tag in its own sidebar tab, with the host's own browser left untouched.
 
 Lumiverse gives every character exactly **one flat folder** string. This panel reads a `/` in that name as hierarchy, so the library you already have nests the moment you install it.
 
@@ -14,12 +14,12 @@ Lumiverse gives every character exactly **one flat folder** string. This panel r
 - **Breadcrumb** — `All / Cartoon / winxClub`, click any level to jump.
 - **Per-folder style** — 🎨 icon and colour, ✎ rename or move the whole branch, 🗑 delete. Renaming a branch keeps every character's own subpath, and icons travel with it.
 - **Folder counts** — the number of characters at or below each folder, right on the row.
-- **Search the whole library** — by name, folder, tags and creator, regardless of where you are standing.
+- **Search the whole library** by name, folder, tags and creator, regardless of where you are standing.
 - **Tag filters** — include and exclude chips, plus favourites-only and a favourites star on every card.
 - **Batch moves** — tick cards (or Ctrl/Shift-click), then **Move…** to any folder or typed path. Refusals are reported instead of silently dropped.
 - **Visible tags under each card**, with the folder path as a per-card option.
-- **Three views** — grid, small tiles, list — with column count, card size and per-page controls.
-- **Deleting a folder never deletes a character** — its cards move up one level, exactly like the host's own folder delete.
+- **Three views** — grid, small tiles, list with column count, card size and per-page controls.
+- **Deleting a folder never deletes a character** its cards move up one level, exactly like the host's own folder delete.
 
 <img src="docs/nested-folders.png" width="900" alt="Nested folders, and the tags visible under each card">
 
@@ -64,7 +64,7 @@ Favourites, favourites-only, tag filters, batch select, panel settings and the r
 
 ### Batch select
 
-Tick the cards and move them all at once — to a folder from the list or any path you type.
+Tick the cards and move them all at once to a folder from the list or any path you type.
 
 <img src="docs/batch-select.png" width="900" alt="Batch selection with a move bar">
 
