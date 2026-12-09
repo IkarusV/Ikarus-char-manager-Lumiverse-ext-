@@ -2282,6 +2282,13 @@ ${members.length} character(s) move to “${parentOf(path) || "no folder"}”. N
     root,
     paint,
     reload,
+    adopt: (next, nextPrefs) => {
+      state.settings = next;
+      state.prefs = nextPrefs;
+      state.cards = materialise(state.characters);
+      state.page = 0;
+      paint();
+    },
     destroy: () => {
       disposed = true;
       for (const timer of timers)
@@ -2517,13 +2524,18 @@ function setup(ctx) {
     const message = raw;
     if (message?.type !== "state")
       return;
+    let changed = false;
     if (!prefsEdited && message.prefs && typeof message.prefs === "object" && Object.keys(message.prefs).length) {
       prefs = sanitizePrefs(message.prefs);
+      changed = true;
     }
     if (!panelSettingsEdited && message.settings && typeof message.settings === "object" && Object.keys(message.settings).length) {
       panelSettings = sanitizePanelSettings(message.settings);
+      changed = true;
     }
-    repaint?.();
+    if (!changed)
+      return;
+    panel?.adopt(panelSettings, prefs);
   });
   try {
     ctx.sendToBackend({ type: "hello" });

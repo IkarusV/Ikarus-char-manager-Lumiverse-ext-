@@ -347,6 +347,11 @@ function eq(name: string, got: unknown, want: unknown): void {
   check('a move that stays inside one folder never calls the host', /pathKey\(String\(current\?\.folder \?\? ''\)\) !== pathKey\(host\)/.test(panel))
   check('the panel reads its own view of the library', /state\.cards\.filter\(\(character\) => matches\(character, filter\)\)/.test(panel))
   check('assignments are sanitised on load', /const assignmentsOf = \(value: unknown\)/.test(folders))
+  // Settings arrive from the backend AFTER the panel mounts, so the panel has to
+  // be able to take them over. Repainting alone kept stale state, which made a
+  // freshly installed build look like it had lost every folder.
+  check('stored settings are handed to the mounted panel', /panel\?\.adopt\(panelSettings, prefs\)/.test(frontend))
+  check('adopting rebuilds the tree instead of just repainting', /adopt: \(next: PanelSettings, nextPrefs: Prefs\) => \{[\s\S]{0,200}materialise\(state\.characters\)/.test(panel))
   check('opening a chat pushes the route and nudges the router', /PopStateEvent/.test(api))
   check('there is no second on/off switch to leave off', !/enabled:/.test(frontend))
   check('startup is reported, so a silent failure is visible', /Characters tab ready/.test(frontend))

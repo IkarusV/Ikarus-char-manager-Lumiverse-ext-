@@ -73,13 +73,19 @@ export function setup(ctx: SpindleFrontendContext): (() => void) | Promise<() =>
     const message = raw as { type?: string; settings?: unknown; prefs?: unknown }
     if (message?.type !== 'state') return
     // Adopt stored values only where this session has not changed them.
+    let changed = false
     if (!prefsEdited && message.prefs && typeof message.prefs === 'object' && Object.keys(message.prefs).length) {
       prefs = sanitizePrefs(message.prefs)
+      changed = true
     }
     if (!panelSettingsEdited && message.settings && typeof message.settings === 'object' && Object.keys(message.settings).length) {
       panelSettings = sanitizePanelSettings(message.settings)
+      changed = true
     }
-    repaint?.()
+    if (!changed) return
+    // Not `repaint`: the panel holds its own copy, so it has to take the new
+    // settings and re-derive what it shows from them.
+    panel?.adopt(panelSettings, prefs)
   })
 
   try {

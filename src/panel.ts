@@ -68,6 +68,8 @@ export interface PanelHost {
   root: HTMLElement
   paint: () => void
   reload: () => Promise<void>
+  /** Take over settings that arrived from storage after the panel mounted. */
+  adopt: (settings: PanelSettings, prefs: Prefs) => void
   destroy: () => void
 }
 
@@ -2074,6 +2076,21 @@ export function mountPanel(
     root,
     paint,
     reload,
+    /**
+     * Adopt settings that arrived from storage after mount.
+     *
+     * The panel is mounted before the backend answers, so the stored library
+     * data (folder assignments in particular) lands later. Painting again is not
+     * enough: the state has to be replaced and the tree rebuilt, or every card
+     * would silently read as unfiled until the next reload.
+     */
+    adopt: (next: PanelSettings, nextPrefs: Prefs) => {
+      state.settings = next
+      state.prefs = nextPrefs
+      state.cards = materialise(state.characters)
+      state.page = 0
+      paint()
+    },
     destroy: () => {
       disposed = true
       for (const timer of timers) clearTimeout(timer)
