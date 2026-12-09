@@ -1,0 +1,11 @@
+{
+  "version": "2.3.0",
+  "name": "Ikarus Char Manager",
+  "identifier": "ikarus_char_manager",
+  "author": "IkarusV",
+  "description": "A complete character library panel for Lumiverse: nested folders from folder names, breadcrumbs, per-folder icons and colours, batch moves, one-click folder creation that files the matching cards in the same step, and one-click switching. Lives in its own sidebar tab, so disabling it changes nothing in the host.",
+  "permissions": ["characters", "ui_panels"],
+  "entry_backend": "dist/backend.js",
+  "entry_frontend": "dist/frontend.js",
+  "minimum_lumiverse_version": "1.3.0"
+}
