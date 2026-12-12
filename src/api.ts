@@ -203,6 +203,35 @@ export async function setManyFolders(
   return { ok: failed.length === 0, moved, failed }
 }
 
+/**
+ * Replace a character's avatar image.
+ *
+ * `POST /characters/:id/avatar` is multipart, not JSON: the same route the
+ * character editor uses. Sent without `original_avatar`, so the host treats the
+ * upload as BOTH the full picture and the crop - which is what we want, since we
+ * are handing it a finished image rather than a crop of a larger one.
+ */
+export async function uploadCharacterAvatar(characterId: string, blob: Blob, filename: string): Promise<boolean> {
+  const form = new FormData()
+  form.append('avatar', blob, filename)
+  const response = await fetch(`${API}/characters/${encodeURIComponent(characterId)}/avatar`, {
+    method: 'POST',
+    credentials: 'include',
+    body: form,
+  })
+  if (!response.ok) {
+    let detail = `${response.status} ${response.statusText}`
+    try {
+      const body = (await response.json()) as { error?: string }
+      if (body?.error) detail = body.error
+    } catch {
+      /* keep the status line */
+    }
+    throw new Error(detail)
+  }
+  return true
+}
+
 /** The host's own favourites list. The native tab writes the same setting. */
 export async function listFavourites(): Promise<string[]> {
   try {

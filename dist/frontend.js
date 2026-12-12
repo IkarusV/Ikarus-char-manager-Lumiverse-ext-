@@ -560,6 +560,25 @@ async function setManyFolders(ids, folder, onProgress) {
   }
   return { ok: failed.length === 0, moved, failed };
 }
+async function uploadCharacterAvatar(characterId, blob, filename) {
+  const form = new FormData;
+  form.append("avatar", blob, filename);
+  const response = await fetch(`${API}/characters/${encodeURIComponent(characterId)}/avatar`, {
+    method: "POST",
+    credentials: "include",
+    body: form
+  });
+  if (!response.ok) {
+    let detail = `${response.status} ${response.statusText}`;
+    try {
+      const body = await response.json();
+      if (body?.error)
+        detail = body.error;
+    } catch {}
+    throw new Error(detail);
+  }
+  return true;
+}
 async function listFavourites() {
   try {
     const row = await request("/settings/favorites");
@@ -1566,7 +1585,96 @@ function mountPanel(saveSettings, savePrefs, initial) {
       paint();
     });
     bar.appendChild(done);
+    const keyed = button("Make transparent…", "icm-btn");
+    keyed.title = "Remove a flat white backdrop from the chosen avatars";
+    keyed.disabled = !count;
+    keyed.addEventListener("click", () => void keySelectedAvatars([...state.selection]));
+    bar.appendChild(keyed);
     root.appendChild(bar);
+  }
+  async function keySelectedAvatars(ids) {
+    const targets = state.cards.filter((card) => ids.includes(card.id) && card.avatar);
+    if (!targets.length) {
+      state.error = "None of the selected characters has an avatar to edit.";
+      paint();
+      return;
+    }
+    let changed = 0;
+    const skipped = [];
+    for (const card of targets) {
+      try {
+        const response = await fetch(card.avatar ?? "", { credentials: "include" });
+        if (!response.ok)
+          throw new Error(`${response.status}`);
+        const bitmap = await createImageBitmap(await response.blob());
+        const surface = document.createElement("canvas");
+        surface.width = bitmap.width;
+        surface.height = bitmap.height;
+        surface.getContext("2d")?.drawImage(bitmap, 0, 0);
+        const keyedUrl = keyOutBackdropFromCanvas(surface);
+        if (!keyedUrl) {
+          skipped.push(card.name);
+          continue;
+        }
+        const blob = await (await fetch(keyedUrl)).blob();
+        await uploadCharacterAvatar(card.id, blob, `avatar-${card.id}.png`);
+        changed += 1;
+      } catch (err) {
+        skipped.push(`${card.name} (${String(err?.message ?? err)})`);
+      }
+    }
+    state.error = changed ? `Made ${changed} avatar${changed === 1 ? "" : "s"} transparent${skipped.length ? `; skipped ${skipped.join(", ")}` : ""}.` : `Nothing to key: no flat white backdrop found${skipped.length ? ` (${skipped.join(", ")})` : ""}.`;
+    await reload();
+    paint();
+  }
+  function keyOutBackdropFromCanvas(surface, tolerance = 18) {
+    const ctx = surface.getContext("2d", { willReadFrequently: true });
+    if (!ctx)
+      return null;
+    const width = surface.width;
+    const height = surface.height;
+    const frame = ctx.getImageData(0, 0, width, height);
+    const data = frame.data;
+    for (let i = 3;i < data.length; i += 4)
+      if (data[i] < 250)
+        return null;
+    const at = (x, y) => (y * width + x) * 4;
+    const isWhite = (i) => data[i] >= 255 - tolerance && data[i + 1] >= 255 - tolerance && data[i + 2] >= 255 - tolerance;
+    const stack = [];
+    for (let x = 0;x < width; x++) {
+      for (const y of [0, height - 1])
+        if (isWhite(at(x, y)))
+          stack.push(x, y);
+    }
+    for (let y = 0;y < height; y++) {
+      for (const x of [0, width - 1])
+        if (isWhite(at(x, y)))
+          stack.push(x, y);
+    }
+    if (!stack.length)
+      return null;
+    const seen = new Uint8Array(width * height);
+    let cleared = 0;
+    while (stack.length) {
+      const y = stack.pop();
+      const x = stack.pop();
+      if (x < 0 || y < 0 || x >= width || y >= height)
+        continue;
+      const flat = y * width + x;
+      if (seen[flat])
+        continue;
+      seen[flat] = 1;
+      const i = at(x, y);
+      if (!isWhite(i))
+        continue;
+      data[i + 3] = 0;
+      cleared += 1;
+      stack.push(x + 1, y, x - 1, y, x, y + 1, x, y - 1);
+    }
+    if (cleared < width * height * 0.05)
+      return null;
+    ctx.putImageData(frame, 0, 0);
+    return surface.toDataURL("image/png");
   }
   const SCROLLERS = ".icm-grid, .icm-list, .icm-folderlist, .icm-settings";
   function paintKeepingScroll() {
@@ -2322,28 +2430,90 @@ function mountPanel(saveSettings, savePrefs, initial) {
       box.appendChild(el("div", "icm-mlabel", "Icon image"));
       const iconRow = el("div", "icm-logorow");
       const pickIcon = button("Upload an icon", "icm-btn");
+      const cropIcon = button("Lasso…", "icm-btn");
+      cropIcon.disabled = true;
+      const decheckIcon = button("Strip checkerboard", "icm-btn");
+      decheckIcon.disabled = true;
+      decheckIcon.title = "Turn a painted white/grey checkerboard into real transparency";
       const iconFile = el("input");
       iconFile.type = "file";
       iconFile.accept = "image/*";
       iconFile.style.display = "none";
       pickIcon.addEventListener("click", () => iconFile.click());
+      let iconSource = null;
+      let iconFileName = "icon.png";
       iconFile.addEventListener("change", () => {
         const chosen = iconFile.files?.[0];
         if (!chosen)
           return;
         pickIcon.textContent = "Reading…";
-        shrinkImage(chosen, 128).then((dataUrl) => {
-          chosenIconImage = dataUrl;
+        iconFileName = chosen.name || "icon.png";
+        const reader = new FileReader;
+        reader.onerror = () => {
+          pickIcon.textContent = "Upload an icon";
+        };
+        reader.onload = () => {
+          const probe = new Image;
+          probe.onerror = () => {
+            pickIcon.textContent = "Upload an icon";
+          };
+          probe.onload = () => {
+            iconSource = probe;
+            cropIcon.disabled = false;
+            decheckIcon.disabled = false;
+            shrinkImage(chosen, 128, true).then((dataUrl) => {
+              chosenIconImage = dataUrl;
+              chosenIcon = "";
+              for (const sibling of grid.children)
+                sibling.classList.remove("on");
+              manual.value = "";
+              dropIcon.disabled = false;
+              paintPreview();
+              pickIcon.textContent = "Change icon";
+            }).catch(() => {
+              pickIcon.textContent = "Upload an icon";
+            });
+          };
+          probe.src = String(reader.result ?? "");
+        };
+        reader.readAsDataURL(chosen);
+      });
+      cropIcon.addEventListener("click", () => {
+        if (!iconSource)
+          return;
+        askCrop(iconSource).then((shape) => {
+          if (shape === "cancel" || shape === null)
+            return;
+          const cut = cropToLassoDataUrl(iconSource, shape);
+          if (!cut)
+            return;
+          chosenIconImage = cut;
           chosenIcon = "";
-          for (const sibling of grid.children)
-            sibling.classList.remove("on");
-          manual.value = "";
           dropIcon.disabled = false;
           paintPreview();
           pickIcon.textContent = "Change icon";
-        }).catch(() => {
-          pickIcon.textContent = "Upload an icon";
+          cropIcon.textContent = "Reshape…";
         });
+      });
+      decheckIcon.addEventListener("click", () => {
+        if (!iconSource)
+          return;
+        const fixed = stripPaintedCheckerboard(iconSource);
+        if (!fixed) {
+          decheckIcon.textContent = "No checkerboard found";
+          window.setTimeout(() => {
+            decheckIcon.textContent = "Strip checkerboard";
+          }, 2200);
+          return;
+        }
+        chosenIconImage = fixed;
+        chosenIcon = "";
+        dropIcon.disabled = false;
+        paintPreview();
+        decheckIcon.textContent = "Checkerboard stripped";
+        window.setTimeout(() => {
+          decheckIcon.textContent = "Strip checkerboard";
+        }, 2200);
       });
       const dropIcon = button("Remove icon", "icm-btn");
       dropIcon.disabled = !chosenIconImage;
@@ -2354,7 +2524,7 @@ function mountPanel(saveSettings, savePrefs, initial) {
         pickIcon.textContent = "Upload an icon";
         paintPreview();
       });
-      iconRow.append(pickIcon, dropIcon, iconFile);
+      iconRow.append(pickIcon, cropIcon, decheckIcon, dropIcon, iconFile);
       box.appendChild(iconRow);
       box.appendChild(el("div", "icm-mlabel", "Or pick an icon"));
       const grid = el("div", "icm-glyphgrid");
@@ -2442,7 +2612,368 @@ function mountPanel(saveSettings, savePrefs, initial) {
       manual.focus();
     });
   }
-  function shrinkImage(file, max = 900) {
+  function stripPaintedCheckerboard(img) {
+    const width = img.naturalWidth || img.width;
+    const height = img.naturalHeight || img.height;
+    if (!width || !height)
+      return null;
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx)
+      return null;
+    ctx.drawImage(img, 0, 0);
+    const frame = ctx.getImageData(0, 0, width, height);
+    const data = frame.data;
+    for (let i = 3;i < data.length; i += 4) {
+      if (data[i] < 250)
+        return null;
+    }
+    const counts = new Map;
+    const sample = Math.min(96, width, height);
+    for (let y = 0;y < sample; y++) {
+      for (let x = 0;x < sample; x++) {
+        const i = (y * width + x) * 4;
+        const key = data[i] << 16 | data[i + 1] << 8 | data[i + 2];
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+    const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+    if (ranked.length < 2)
+      return null;
+    const [aKey, aCount] = ranked[0];
+    const [bKey, bCount] = ranked[1];
+    const area = sample * sample;
+    if (aCount + bCount < area * 0.75)
+      return null;
+    if (bCount < area * 0.15)
+      return null;
+    const channels = (key) => [
+      key >> 16 & 255,
+      key >> 8 & 255,
+      key & 255
+    ];
+    const [ar, ag, ab] = channels(aKey);
+    const [br, bg, bb] = channels(bKey);
+    const neutral = (r, g, b) => Math.max(r, g, b) - Math.min(r, g, b) <= 6 && Math.min(r, g, b) >= 195;
+    if (!neutral(ar, ag, ab) || !neutral(br, bg, bb))
+      return null;
+    const delta = Math.abs(ar - br);
+    if (delta < 4 || delta > 40)
+      return null;
+    const near = (value, target) => Math.abs(value - target) <= 4;
+    let converted = 0;
+    for (let i = 0;i < data.length; i += 4) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const matchesA = near(r, ar) && near(g, ag) && near(b, ab);
+      const matchesB = near(r, br) && near(g, bg) && near(b, bb);
+      if (matchesA || matchesB) {
+        data[i + 3] = 0;
+        converted += 1;
+      }
+    }
+    if (converted < width * height * 0.05)
+      return null;
+    ctx.putImageData(frame, 0, 0);
+    return canvas.toDataURL("image/png");
+  }
+  function cropToLassoDataUrl(img, points, maxEdge = 512) {
+    const srcW = img.naturalWidth || img.width;
+    const srcH = img.naturalHeight || img.height;
+    if (!srcW || !srcH || points.length < 3)
+      return "";
+    let path = points.slice();
+    for (let pass = 0;pass < 2; pass++) {
+      const next = [];
+      for (let i = 0;i < path.length; i++) {
+        const a = path[i];
+        const b = path[(i + 1) % path.length];
+        next.push({ x: a.x * 0.75 + b.x * 0.25, y: a.y * 0.75 + b.y * 0.25 });
+        next.push({ x: a.x * 0.25 + b.x * 0.75, y: a.y * 0.25 + b.y * 0.75 });
+      }
+      path = next;
+    }
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const p of path) {
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x);
+      maxY = Math.max(maxY, p.y);
+    }
+    const boxW = Math.max(1, (maxX - minX) * srcW);
+    const boxH = Math.max(1, (maxY - minY) * srcH);
+    const scale = Math.min(1, maxEdge / Math.max(boxW, boxH));
+    const outW = Math.max(1, Math.round(boxW * scale));
+    const outH = Math.max(1, Math.round(boxH * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx)
+      return "";
+    ctx.clearRect(0, 0, outW, outH);
+    ctx.imageSmoothingQuality = "high";
+    ctx.beginPath();
+    for (let i = 0;i < path.length; i++) {
+      const px = (path[i].x - minX) * srcW * scale;
+      const py = (path[i].y - minY) * srcH * scale;
+      if (i === 0)
+        ctx.moveTo(px, py);
+      else
+        ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.save();
+    ctx.clip();
+    ctx.drawImage(img, minX * srcW, minY * srcH, boxW, boxH, 0, 0, outW, outH);
+    ctx.restore();
+    return canvas.toDataURL("image/png");
+  }
+  function askCrop(img) {
+    return new Promise((resolve) => {
+      const back = el("div", "icm-modalback");
+      const box = el("div", "icm-modal icm-modal-crop");
+      box.appendChild(el("div", "icm-mtitle", "Lasso the icon"));
+      box.appendChild(el("div", "icm-hint", "Draw a closed shape around what to keep. Everything outside it becomes transparent."));
+      const stage = el("div", "icm-cropstage");
+      const picture = el("img", "icm-cropstageimg");
+      picture.src = img.src;
+      picture.alt = "";
+      picture.draggable = false;
+      const ink = el("canvas", "icm-lassocanvas");
+      stage.append(picture, ink);
+      box.appendChild(stage);
+      const readout = el("div", "icm-hint", "Nothing drawn yet - the whole image will be used.");
+      box.appendChild(readout);
+      const tools = el("div", "icm-lassotools");
+      const undo = button("Undo point", "icm-btn");
+      const clear = button("Clear", "icm-btn");
+      tools.append(undo, clear);
+      box.appendChild(tools);
+      let points = [];
+      let drawing = false;
+      let lastDrawnAt = 0;
+      const sizeInk = () => {
+        const rect = stage.getBoundingClientRect();
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        ink.width = Math.max(1, Math.round(rect.width * dpr));
+        ink.height = Math.max(1, Math.round(rect.height * dpr));
+        ink.style.width = "100%";
+        ink.style.height = "100%";
+        ink.getContext("2d")?.setTransform(dpr, 0, 0, dpr, 0, 0);
+        draw();
+      };
+      const pictureBox = () => {
+        const rect = stage.getBoundingClientRect();
+        const srcW = img.naturalWidth || img.width || 1;
+        const srcH = img.naturalHeight || img.height || 1;
+        const scale = Math.min(rect.width / srcW, rect.height / srcH);
+        const width = srcW * scale;
+        const height = srcH * scale;
+        return {
+          left: rect.left + (rect.width - width) / 2,
+          top: rect.top + (rect.height - height) / 2,
+          width,
+          height
+        };
+      };
+      const toLocal = (event) => {
+        const box = pictureBox();
+        return {
+          x: Math.min(1, Math.max(0, (event.clientX - box.left) / Math.max(1, box.width))),
+          y: Math.min(1, Math.max(0, (event.clientY - box.top) / Math.max(1, box.height)))
+        };
+      };
+      const draw = () => {
+        const ctx = ink.getContext("2d");
+        if (!ctx)
+          return;
+        const rect = stage.getBoundingClientRect();
+        const box = pictureBox();
+        ctx.clearRect(0, 0, rect.width, rect.height);
+        if (points.length < 2)
+          return;
+        const offsetX = box.left - rect.left;
+        const offsetY = box.top - rect.top;
+        ctx.beginPath();
+        for (let i = 0;i < points.length; i++) {
+          const x = offsetX + points[i].x * box.width;
+          const y = offsetY + points[i].y * box.height;
+          if (i === 0)
+            ctx.moveTo(x, y);
+          else
+            ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+        ctx.lineWidth = 4;
+        ctx.stroke();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = "rgba(255, 255, 255, 0.12)";
+        ctx.fill();
+      };
+      const updateReadout = () => {
+        if (points.length < 3) {
+          readout.textContent = "Nothing drawn yet - the whole image will be used.";
+          return;
+        }
+        let area = 0;
+        for (let i = 0;i < points.length; i++) {
+          const a = points[i];
+          const b = points[(i + 1) % points.length];
+          area += a.x * b.y - b.x * a.y;
+        }
+        const srcW = img.naturalWidth || img.width;
+        const srcH = img.naturalHeight || img.height;
+        const kept = Math.abs(area / 2) * srcW * srcH;
+        const pct = (100 * kept / (srcW * srcH)).toFixed(1);
+        readout.textContent = `Keeping ${Math.round(kept).toLocaleString()} px of ${srcW} × ${srcH} (${pct}%), ${points.length} points.`;
+      };
+      stage.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        drawing = true;
+        points = [toLocal(event)];
+        lastDrawnAt = 0;
+        try {
+          stage.setPointerCapture(event.pointerId);
+        } catch {}
+        draw();
+        updateReadout();
+      });
+      stage.addEventListener("pointermove", (event) => {
+        if (!drawing)
+          return;
+        const now = toLocal(event);
+        const previous = points[points.length - 1];
+        const dx = now.x - previous.x;
+        const dy = now.y - previous.y;
+        if (Math.hypot(dx, dy) < 0.002)
+          return;
+        points.push(now);
+        const stamp = performance.now();
+        if (stamp - lastDrawnAt > 16) {
+          lastDrawnAt = stamp;
+          draw();
+        }
+        updateReadout();
+      });
+      const finish = () => {
+        if (!drawing)
+          return;
+        drawing = false;
+        draw();
+        updateReadout();
+      };
+      stage.addEventListener("pointerup", finish);
+      stage.addEventListener("pointercancel", finish);
+      undo.addEventListener("click", () => {
+        if (!points.length)
+          return;
+        points.pop();
+        draw();
+        updateReadout();
+      });
+      clear.addEventListener("click", () => {
+        points = [];
+        draw();
+        updateReadout();
+      });
+      window.addEventListener("resize", sizeInk, { once: true });
+      requestAnimationFrame(() => sizeInk());
+      const foot = el("div", "icm-modalrow");
+      const apply = button("Cut out this shape", "icm-btn icm-primary");
+      apply.addEventListener("click", () => {
+        if (points.length < 3) {
+          readout.textContent = "Draw a closed shape first - at least three points.";
+          return;
+        }
+        back.remove();
+        resolve(points);
+      });
+      const whole = button("Use the whole image", "icm-btn");
+      whole.addEventListener("click", () => {
+        back.remove();
+        resolve(null);
+      });
+      const cancel = button("Cancel", "icm-btn");
+      cancel.addEventListener("click", () => {
+        back.remove();
+        resolve("cancel");
+      });
+      foot.append(apply, whole, cancel);
+      box.appendChild(foot);
+      back.appendChild(box);
+      document.body.appendChild(back);
+    });
+  }
+  function keyOutBackdrop(img, tolerance = 18) {
+    const width = img.naturalWidth || img.width;
+    const height = img.naturalHeight || img.height;
+    if (!width || !height)
+      return null;
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx)
+      return null;
+    ctx.drawImage(img, 0, 0);
+    const frame = ctx.getImageData(0, 0, width, height);
+    const data = frame.data;
+    for (let i = 3;i < data.length; i += 4)
+      if (data[i] < 250)
+        return null;
+    const at = (x, y) => (y * width + x) * 4;
+    const isWhite = (i) => data[i] >= 255 - tolerance && data[i + 1] >= 255 - tolerance && data[i + 2] >= 255 - tolerance;
+    const stack = [];
+    for (let x = 0;x < width; x++) {
+      for (const y of [0, height - 1]) {
+        const i = at(x, y);
+        if (isWhite(i))
+          stack.push(x, y);
+      }
+    }
+    for (let y = 0;y < height; y++) {
+      for (const x of [0, width - 1]) {
+        const i = at(x, y);
+        if (isWhite(i))
+          stack.push(x, y);
+      }
+    }
+    if (!stack.length)
+      return null;
+    const seen = new Uint8Array(width * height);
+    let cleared = 0;
+    while (stack.length) {
+      const y = stack.pop();
+      const x = stack.pop();
+      if (x < 0 || y < 0 || x >= width || y >= height)
+        continue;
+      const flat = y * width + x;
+      if (seen[flat])
+        continue;
+      seen[flat] = 1;
+      const i = at(x, y);
+      if (!isWhite(i))
+        continue;
+      data[i + 3] = 0;
+      cleared += 1;
+      stack.push(x + 1, y, x - 1, y, x, y + 1, x, y - 1);
+    }
+    if (cleared < width * height * 0.05)
+      return null;
+    ctx.putImageData(frame, 0, 0);
+    return canvas.toDataURL("image/png");
+  }
+  function shrinkImage(file, max = 900, keepAlpha = false, stripCheckerboard = true) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader;
       reader.onerror = () => reject(new Error("unreadable image"));
@@ -2451,6 +2982,29 @@ function mountPanel(saveSettings, savePrefs, initial) {
         const img = new Image;
         img.onerror = () => reject(new Error("not an image"));
         img.onload = () => {
+          const dechecked = stripCheckerboard ? stripPaintedCheckerboard(img) : null;
+          if (dechecked) {
+            const again = new Image;
+            again.onload = () => {
+              const scaleOut = Math.min(1, max / Math.max(again.width || 1, again.height || 1));
+              const w = Math.max(1, Math.round((again.width || max) * scaleOut));
+              const h = Math.max(1, Math.round((again.height || max) * scaleOut));
+              const c2 = document.createElement("canvas");
+              c2.width = w;
+              c2.height = h;
+              const x2 = c2.getContext("2d");
+              if (!x2) {
+                resolve(dechecked);
+                return;
+              }
+              x2.clearRect(0, 0, w, h);
+              x2.drawImage(again, 0, 0, w, h);
+              resolve(c2.toDataURL("image/png"));
+            };
+            again.onerror = () => resolve(dechecked);
+            again.src = dechecked;
+            return;
+          }
           const scale = Math.min(1, max / Math.max(img.width || 1, img.height || 1));
           const width = Math.max(1, Math.round((img.width || max) * scale));
           const height = Math.max(1, Math.round((img.height || max) * scale));
@@ -2462,7 +3016,12 @@ function mountPanel(saveSettings, savePrefs, initial) {
             resolve(source);
             return;
           }
+          ctx.clearRect(0, 0, width, height);
           ctx.drawImage(img, 0, 0, width, height);
+          if (keepAlpha) {
+            resolve(canvas.toDataURL("image/png"));
+            return;
+          }
           const webp = canvas.toDataURL("image/webp", 0.85);
           resolve(webp.startsWith("data:image/webp") ? webp : source);
         };
@@ -2944,6 +3503,11 @@ var PANEL_CSS = `
 .icm-cropline-y { top: 0; bottom: 0; width: 1px; }
 .icm-crophint { position: absolute; left: 6px; bottom: 5px; padding: 1px 6px; font-size: 10px; border-radius: 999px; background: rgba(0,0,0,.55); color: #fff; pointer-events: none; }
 .icm-mlabel { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--lumiverse-text-muted,#999); }
+.icm-modal-crop { width: min(560px, 92vw); }
+.icm-cropstage { position: relative; height: 380px; border: 1px solid var(--lumiverse-border); border-radius: var(--lumiverse-radius); overflow: hidden; background: repeating-conic-gradient(rgba(255,255,255,.08) 0% 25%, transparent 0% 50%) 0 0 / 18px 18px; cursor: crosshair; touch-action: none; user-select: none; }
+.icm-cropstageimg { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; position: absolute; inset: 0; }
+.icm-lassocanvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; cursor: crosshair; }
+.icm-lassotools { display: flex; gap: 6px; }
 .icm-logorow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .icm-sliderrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .icm-modal input[type="range"] { width: 100%; accent-color: var(--lumiverse-primary); }

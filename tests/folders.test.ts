@@ -361,8 +361,19 @@ function eq(name: string, got: unknown, want: unknown): void {
   // Folders can carry their own artwork behind the row, which is the visual
   // half of "make folders recognisable".
   check('a folder can store a logo image and its strength', /image\?: string/.test(folders) && /opacity\?: number/.test(folders))
-  check('an uploaded image is downscaled before it is stored', /function shrinkImage\(file: File, max = 900\)/.test(panel) && /const scale = Math\.min\(1, max \//.test(panel))
-  check('a banner gets a bigger encode than an inline icon', /shrinkImage\(chosen, 900\)/.test(panel) && /shrinkImage\(chosen, 128\)/.test(panel))
+  check('an uploaded image is downscaled before it is stored', /function shrinkImage\(file: File, max = 900, keepAlpha = false, stripCheckerboard = true\)/.test(panel) && /const scale = Math\.min\(1, max \//.test(panel))
+  // Icons upload PNG so their transparency survives; banners stay WebP for size.
+  check('a banner gets a bigger encode than an inline icon', /shrinkImage\(chosen, 900\)/.test(panel) && /shrinkImage\(chosen, 128, true\)/.test(panel))
+  // Reported: a "transparent" PNG arrived as a white box. Its checkerboard was
+  // painted pixels, not alpha, so the upload pipeline has to recognise it.
+  check('a painted checkerboard is converted to real transparency', /function stripPaintedCheckerboard/.test(panel) && /data\[i \+ 3\] = 0/.test(panel))
+  // And an icon may be cut to the exact shape worth keeping.
+  check('an icon can be lassoed to a hand-drawn shape', /function askCrop/.test(panel) && /icm-cropstage/.test(panel) && /icm-lassocanvas/.test(css))
+  check('the lasso clips to the drawn path instead of a box', /function cropToLassoDataUrl/.test(panel) && /ctx\.clip\(\)/.test(panel))
+  check('the lasso smooths the stroke and refuses <3 points', /Chaikin|0\.75 \* b\.x/.test(panel) && /points\.length < 3/.test(panel))
+  // Reported: a drawn circle came out as a squashed oval, because the stage
+  // letterboxes the image and stage coordinates are not image coordinates.
+  check('the lasso maps through the letterboxed picture box', /const pictureBox = \(\)/.test(panel) && /offsetX = box\.left - rect\.left/.test(panel))
   check('the logo is drawn behind the row, not over the name', /function imageFace/.test(panel) && /\.icm-fface \{ position: absolute/.test(css))
   check('the style dialog previews the logo at the chosen strength', /Logo strength/.test(panel) && /type = 'range'/.test(panel))
   // Discord-style reframing: the focus point is draggable and stored, so a

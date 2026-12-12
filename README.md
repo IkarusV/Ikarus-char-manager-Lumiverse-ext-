@@ -13,7 +13,7 @@ Lumiverse gives every character exactly **one flat folder** string. This panel r
 - **One click per character** — inside a folder, press **New folder**, pick a suggested chip (its name comes from the tags of the cards around you) and Create. The folder is made *and* every matching card is filed into it in the same step. ☑ *Also move the matching cards into it*, on by default.
 - **Breadcrumb** — `All / Cartoon / winxClub`, click any level to jump.
 - **Per-folder style** — 🎨 icon and colour, ✎ rename or move the whole branch, 🗑 delete. Renaming a branch keeps every character's own subpath, and icons travel with it.
-- **Custom folder art** — upload a banner image and it is drawn behind that folder's row. Drag inside the preview to choose what the row shows, then zoom to tighten the crop, exactly like setting a profile picture. A separate icon image (or any of the built-in emoji) sits beside the name, so the banner is the backdrop and the icon is the badge.
+- **Custom folder art** — upload a banner image and it is drawn behind that folder's row. Drag inside the preview to choose what the row shows, then zoom to tighten the crop, exactly like setting a profile picture. A separate icon image (or any of the built-in emoji) sits beside the name, so the banner is the backdrop and the icon is the badge. Icons can be **lassoed by hand** to any shape and keep real transparency, and a painted checkerboard is stripped out automatically.
 - **Global folder size** — one slider scales every folder row from 90% to 300%. Not just the box: the name, the count and the icon grow with it, so a tall folder is a banner with readable text rather than a big empty strip.
 - **A folder area you can size** — the folder zone used to stop at a third of the panel, which fits barely three banners once you scale them up. Give it as much height as you like: drag the handle under the folders, or set it in Settings, up to 900px. It stays scrollable, so a short list does not leave a gap.
 - **Folder counts** — the number of characters at or below each folder, right on the row.
@@ -79,6 +79,28 @@ Right-click a folder, or use the palette button on its row, to open **Folder loo
 
 <img src="docs/folder-look.png" width="440" alt="The folder look dialog: banner with drag-to-focus, logo strength, zoom, icon image and colour">
 
+#### Cutting an icon out by hand
+
+An icon is usually a logo or a character on a flat backdrop, and a rectangular crop cannot cut that out — its corners keep whatever was behind the subject. **Lasso…** fixes that. Draw any closed shape around the part you want, and everything outside it becomes transparent.
+
+- Draw freehand with the mouse or a pen. The line follows the pointer exactly, and shows the closing edge as you go, because the cut is always the closed shape.
+- **Undo point** steps back one sample; **Clear** starts again. The readout tells you what you are keeping as you draw — `Keeping 13,660 px of 200 × 200 (34.1%), 61 points`.
+- The stroke is smoothed before the cut, so a shaky hand still produces a clean edge.
+- The result is trimmed tight to your shape, not to the whole image, so a face drawn in one corner of a 4000px sheet becomes a sensible-sized icon.
+- Output is PNG with a real alpha channel, so it sits on the sidebar with no white box behind it.
+
+#### Transparent images that are not transparent
+
+A lot of "transparent PNG" downloads are a screenshot of a transparency preview: the file has an alpha channel, but every pixel is opaque and the checkerboard is *painted into the pixels* as alternating white and light grey. Uploaded as-is, that reads as a white box — because it is one.
+
+**Strip checkerboard** finds that pattern and knocks it out to real transparency. It is deliberately conservative: both greys must be present, near-neutral, bright, and cover most of a corner. A photo with a white wall, a flat white background, or an image that already has alpha is left completely alone. Folders also run this automatically on upload, and never on character avatars — a grey studio backdrop must not be mistaken for a preview pattern.
+
+#### Character avatars
+
+Select a few characters and press **Make transparent…** to key a flat white backdrop out of their avatars. This is a flood fill from the edges only, so white that is *enclosed* by the artwork — a shirt, a highlight — is kept. Each result is checked and written back through the host's own avatar route, and anything skipped is reported rather than silently dropped.
+
+> Character avatars themselves are stored and cropped by Lumiverse, not by this panel. The lasso applies to folder icons.
+
 ### Settings
 
 Everything the panel shows is yours to turn off: names, tags, folder path, avatars, view, columns, card size, per page, default sort and direction. **Folder height** scales every folder row and everything inside it, from 90% to 300%, and **Folder area height** caps how tall the folder zone can get (drag the handle under the folders instead, if you prefer).
@@ -95,7 +117,7 @@ Everything goes through Lumiverse's own session API (`/api/v1/…`, cookie auth,
 
 Folder order is alphabetical and numeric-aware (`Season 2` before `Season 10`), and path matching ignores case, as host folders do. The panel is themed entirely through the host's CSS variables, so custom themes carry over.
 
-Images you upload are downscaled before they are stored, banners to a 900px long edge and icons to 128px, so a folder can have real art without making saves heavy.
+Images you upload are downscaled before they are stored, banners to a 900px long edge and icons to 128px, so a folder can have real art without making saves heavy. Banners are stored as WebP for size; icons are stored as PNG, because WebP quantises alpha and leaves a grey fringe around a cut-out on a dark sidebar.
 
 ## License
 

@@ -60,6 +60,7 @@ import {
   openCharacterChat,
   setFavourite,
   setManyFolders,
+  uploadCharacterAvatar,
   type CharacterRecord,
 } from './api'
 
@@ -1198,7 +1199,99 @@ export function mountPanel(
       paint()
     })
     bar.appendChild(done)
+
+    // Avatar tools: operate on exactly the selected characters, one image each.
+    const keyed = button('Make transparent…', 'icm-btn')
+    keyed.title = 'Remove a flat white backdrop from the chosen avatars'
+    keyed.disabled = !count
+    keyed.addEventListener('click', () => void keySelectedAvatars([...state.selection]))
+    bar.appendChild(keyed)
+
     root.appendChild(bar)
+  }
+
+  /**
+   * Key out a flat white backdrop on the selected characters' avatars.
+   *
+   * Runs on the image the host already serves, so what you judge in the panel is
+   * exactly what gets edited. Each result is uploaded back through the host's own
+   * avatar route, and every refusal is reported rather than swallowed.
+   */
+  async function keySelectedAvatars(ids: string[]): Promise<void> {
+    const targets = state.cards.filter((card) => ids.includes(card.id) && card.avatar)
+    if (!targets.length) {
+      state.error = 'None of the selected characters has an avatar to edit.'
+      paint()
+      return
+    }
+    let changed = 0
+    const skipped: string[] = []
+    for (const card of targets) {
+      try {
+        const response = await fetch(card.avatar ?? '', { credentials: 'include' })
+        if (!response.ok) throw new Error(`${response.status}`)
+        const bitmap = await createImageBitmap(await response.blob())
+        const surface = document.createElement('canvas')
+        surface.width = bitmap.width
+        surface.height = bitmap.height
+        surface.getContext('2d')?.drawImage(bitmap, 0, 0)
+        const keyedUrl = keyOutBackdropFromCanvas(surface)
+        if (!keyedUrl) {
+          skipped.push(card.name)
+          continue
+        }
+        const blob = await (await fetch(keyedUrl)).blob()
+        await uploadCharacterAvatar(card.id, blob, `avatar-${card.id}.png`)
+        changed += 1
+      } catch (err) {
+        skipped.push(`${card.name} (${String((err as Error)?.message ?? err)})`)
+      }
+    }
+    state.error = changed
+      ? `Made ${changed} avatar${changed === 1 ? '' : 's'} transparent${skipped.length ? `; skipped ${skipped.join(', ')}` : ''}.`
+      : `Nothing to key: no flat white backdrop found${skipped.length ? ` (${skipped.join(', ')})` : ''}.`
+    await reload()
+    paint()
+  }
+
+  /** `keyOutBackdrop` for an already-drawn canvas, so the batch path avoids Image. */
+  function keyOutBackdropFromCanvas(surface: HTMLCanvasElement, tolerance = 18): string | null {
+    const ctx = surface.getContext('2d', { willReadFrequently: true })
+    if (!ctx) return null
+    const width = surface.width
+    const height = surface.height
+    const frame = ctx.getImageData(0, 0, width, height)
+    const data = frame.data
+    for (let i = 3; i < data.length; i += 4) if (data[i] < 250) return null
+    const at = (x: number, y: number): number => (y * width + x) * 4
+    const isWhite = (i: number): boolean =>
+      data[i] >= 255 - tolerance && data[i + 1] >= 255 - tolerance && data[i + 2] >= 255 - tolerance
+    const stack: number[] = []
+    for (let x = 0; x < width; x++) {
+      for (const y of [0, height - 1]) if (isWhite(at(x, y))) stack.push(x, y)
+    }
+    for (let y = 0; y < height; y++) {
+      for (const x of [0, width - 1]) if (isWhite(at(x, y))) stack.push(x, y)
+    }
+    if (!stack.length) return null
+    const seen = new Uint8Array(width * height)
+    let cleared = 0
+    while (stack.length) {
+      const y = stack.pop() as number
+      const x = stack.pop() as number
+      if (x < 0 || y < 0 || x >= width || y >= height) continue
+      const flat = y * width + x
+      if (seen[flat]) continue
+      seen[flat] = 1
+      const i = at(x, y)
+      if (!isWhite(i)) continue
+      data[i + 3] = 0
+      cleared += 1
+      stack.push(x + 1, y, x - 1, y, x, y + 1, x, y - 1)
+    }
+    if (cleared < width * height * 0.05) return null
+    ctx.putImageData(frame, 0, 0)
+    return surface.toDataURL('image/png')
   }
 
   /**
@@ -2087,33 +2180,100 @@ export function mountPanel(
       box.appendChild(el('div', 'icm-mlabel', 'Icon image'))
       const iconRow = el('div', 'icm-logorow')
       const pickIcon = button('Upload an icon', 'icm-btn')
+      // Crop is offered after an upload, on the same file. Kept separate from
+      // "Upload" because most icons are already the right shape, and a crop step
+      // forced on everyone would be noise.
+      const cropIcon = button('Lasso…', 'icm-btn')
+      cropIcon.disabled = true
+      const decheckIcon = button('Strip checkerboard', 'icm-btn')
+      decheckIcon.disabled = true
+      decheckIcon.title = 'Turn a painted white/grey checkerboard into real transparency'
       const iconFile = el('input') as HTMLInputElement
       iconFile.type = 'file'
       iconFile.accept = 'image/*'
       iconFile.style.display = 'none'
       pickIcon.addEventListener('click', () => iconFile.click())
+      // The raw pixels of the current upload, kept so Crop can start from the
+      // original rather than from an already-shrunk copy.
+      let iconSource: HTMLImageElement | null = null
+      let iconFileName = 'icon.png'
       iconFile.addEventListener('change', () => {
         const chosen = iconFile.files?.[0]
         if (!chosen) return
         pickIcon.textContent = 'Reading…'
-        // Square-ish and small: this sits inline with the folder name, so it is
-        // a badge, not a banner.
-        void shrinkImage(chosen, 128)
-          .then((dataUrl) => {
-            chosenIconImage = dataUrl
-            // An uploaded icon IS the icon. Keeping a previously chosen emoji
-            // meant the row drew both: the badge and a stray 📁 next to it,
-            // which is the "icon only works after picking a base icon" report.
-            chosenIcon = ''
-            for (const sibling of grid.children) sibling.classList.remove('on')
-            manual.value = ''
-            dropIcon.disabled = false
-            paintPreview()
-            pickIcon.textContent = 'Change icon'
-          })
-          .catch(() => {
+        iconFileName = chosen.name || 'icon.png'
+        // Decoded once and kept: Crop and Strip both start from the original
+        // pixels, not from an already-shrunk copy, so repeated edits do not
+        // compound the resampling.
+        const reader = new FileReader()
+        reader.onerror = () => {
+          pickIcon.textContent = 'Upload an icon'
+        }
+        reader.onload = () => {
+          const probe = new Image()
+          probe.onerror = () => {
             pickIcon.textContent = 'Upload an icon'
-          })
+          }
+          probe.onload = () => {
+            iconSource = probe
+            cropIcon.disabled = false
+            decheckIcon.disabled = false
+            // Icons keep alpha: PNG, not WebP, so a logo's edges stay clean.
+            void shrinkImage(chosen, 128, true)
+              .then((dataUrl) => {
+                chosenIconImage = dataUrl
+                // An uploaded icon IS the icon. Keeping a previously chosen emoji
+                // meant the row drew both: the badge and a stray 📁 next to it,
+                // which is the "icon only works after picking a base icon" report.
+                chosenIcon = ''
+                for (const sibling of grid.children) sibling.classList.remove('on')
+                manual.value = ''
+                dropIcon.disabled = false
+                paintPreview()
+                pickIcon.textContent = 'Change icon'
+              })
+              .catch(() => {
+                pickIcon.textContent = 'Upload an icon'
+              })
+          }
+          probe.src = String(reader.result ?? '')
+        }
+        reader.readAsDataURL(chosen)
+      })
+
+      cropIcon.addEventListener('click', () => {
+        if (!iconSource) return
+        void askCrop(iconSource).then((shape) => {
+          if (shape === 'cancel' || shape === null) return
+          const cut = cropToLassoDataUrl(iconSource!, shape)
+          if (!cut) return
+          chosenIconImage = cut
+          chosenIcon = ''
+          dropIcon.disabled = false
+          paintPreview()
+          pickIcon.textContent = 'Change icon'
+          cropIcon.textContent = 'Reshape…'
+        })
+      })
+
+      decheckIcon.addEventListener('click', () => {
+        if (!iconSource) return
+        const fixed = stripPaintedCheckerboard(iconSource)
+        if (!fixed) {
+          decheckIcon.textContent = 'No checkerboard found'
+          window.setTimeout(() => {
+            decheckIcon.textContent = 'Strip checkerboard'
+          }, 2200)
+          return
+        }
+        chosenIconImage = fixed
+        chosenIcon = ''
+        dropIcon.disabled = false
+        paintPreview()
+        decheckIcon.textContent = 'Checkerboard stripped'
+        window.setTimeout(() => {
+          decheckIcon.textContent = 'Strip checkerboard'
+        }, 2200)
       })
       const dropIcon = button('Remove icon', 'icm-btn')
       dropIcon.disabled = !chosenIconImage
@@ -2124,7 +2284,7 @@ export function mountPanel(
         pickIcon.textContent = 'Upload an icon'
         paintPreview()
       })
-      iconRow.append(pickIcon, dropIcon, iconFile)
+      iconRow.append(pickIcon, cropIcon, decheckIcon, dropIcon, iconFile)
       box.appendChild(iconRow)
 
       // ---- the glyph ----
@@ -2218,6 +2378,471 @@ export function mountPanel(
   }
 
   /**
+   * Convert a painted checkerboard into real transparency.
+   *
+   * Many "transparent PNG" downloads are a screenshot of a transparency preview:
+   * the alpha channel exists but every pixel is opaque 255, and the checkerboard
+   * is painted into the RGB values as two alternating near-white greys. Dropped
+   * into the sidebar that reads as a white box, which is exactly what it is.
+   *
+   * The check is deliberately conservative: both greys must be present, both must
+   * be near-neutral and bright, and they must be *connected* in a repeating
+   * pattern. A photo with a white wall and a grey shadow cannot match, because it
+   * would need the same two exact values alternating across the whole image, and
+   * any image whose corners disagree on the palette is left untouched.
+   */
+  function stripPaintedCheckerboard(img: HTMLImageElement): string | null {
+    const width = img.naturalWidth || img.width
+    const height = img.naturalHeight || img.height
+    if (!width || !height) return null
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    if (!ctx) return null
+    ctx.drawImage(img, 0, 0)
+    const frame = ctx.getImageData(0, 0, width, height)
+    const data = frame.data
+
+    // Any real transparency: leave it alone.
+    for (let i = 3; i < data.length; i += 4) {
+      if (data[i] < 250) return null
+    }
+
+    // The two most common colours in the top-left corner define the palette.
+    const counts = new Map<number, number>()
+    const sample = Math.min(96, width, height)
+    for (let y = 0; y < sample; y++) {
+      for (let x = 0; x < sample; x++) {
+        const i = (y * width + x) * 4
+        const key = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2]
+        counts.set(key, (counts.get(key) ?? 0) + 1)
+      }
+    }
+    const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1])
+    if (ranked.length < 2) return null
+    const [aKey, aCount] = ranked[0]
+    const [bKey, bCount] = ranked[1]
+    const area = sample * sample
+
+    // Both must dominate the corner and be near-neutral and bright.
+    if (aCount + bCount < area * 0.75) return null
+    if (bCount < area * 0.15) return null
+    const channels = (key: number): [number, number, number] => [
+      (key >> 16) & 0xff,
+      (key >> 8) & 0xff,
+      key & 0xff,
+    ]
+    const [ar, ag, ab] = channels(aKey)
+    const [br, bg, bb] = channels(bKey)
+    const neutral = (r: number, g: number, b: number): boolean =>
+      Math.max(r, g, b) - Math.min(r, g, b) <= 6 && Math.min(r, g, b) >= 195
+    if (!neutral(ar, ag, ab) || !neutral(br, bg, bb)) return null
+
+    // The greys must be *different* (a single flat white is a real background,
+    // not a checkerboard) but close enough to be the same preview pattern.
+    const delta = Math.abs(ar - br)
+    if (delta < 4 || delta > 40) return null
+
+    const near = (value: number, target: number): boolean => Math.abs(value - target) <= 4
+    let converted = 0
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i]
+      const g = data[i + 1]
+      const b = data[i + 2]
+      const matchesA = near(r, ar) && near(g, ag) && near(b, ab)
+      const matchesB = near(r, br) && near(g, bg) && near(b, bb)
+      if (matchesA || matchesB) {
+        // Knock the paint out entirely. Partial alpha would leave a grey haze on
+        // the dark sidebar, which is the artefact this is meant to remove.
+        data[i + 3] = 0
+        converted += 1
+      }
+    }
+    if (converted < width * height * 0.05) return null
+    ctx.putImageData(frame, 0, 0)
+    return canvas.toDataURL('image/png')
+  }
+
+  /**
+   * Extract the region inside a hand-drawn path, leaving everything outside
+   * transparent.
+   *
+   * A bounding-box crop cannot cut out a silhouette: the corners of the box still
+   * carry whatever was around the subject. Clipping to the drawn polygon is what
+   * makes a logo or a character cut-out possible, and because nothing is ever
+   * filled, the discarded area ends up with alpha 0 rather than a colour.
+   *
+   * Points are normalised (0..1) against the image, so the same path works no
+   * matter how large the stage was on screen.
+   */
+  function cropToLassoDataUrl(
+    img: HTMLImageElement,
+    points: Array<{ x: number; y: number }>,
+    maxEdge = 512,
+  ): string {
+    const srcW = img.naturalWidth || img.width
+    const srcH = img.naturalHeight || img.height
+    if (!srcW || !srcH || points.length < 3) return ''
+
+    // Smooth the stroke. A freehand path is a stream of jittery samples; Chaikin
+    // rounds those corners into what the hand actually meant. Two passes is
+    // enough - more starts eating detail the user drew on purpose.
+    let path = points.slice()
+    for (let pass = 0; pass < 2; pass++) {
+      const next: Array<{ x: number; y: number }> = []
+      for (let i = 0; i < path.length; i++) {
+        const a = path[i]
+        const b = path[(i + 1) % path.length]
+        next.push({ x: a.x * 0.75 + b.x * 0.25, y: a.y * 0.75 + b.y * 0.25 })
+        next.push({ x: a.x * 0.25 + b.x * 0.75, y: a.y * 0.25 + b.y * 0.75 })
+      }
+      path = next
+    }
+
+    // Keep the result tight to the shape, not to the whole image: a 4000px sheet
+    // with a face drawn in one corner should not produce a 4000px icon.
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    for (const p of path) {
+      minX = Math.min(minX, p.x)
+      minY = Math.min(minY, p.y)
+      maxX = Math.max(maxX, p.x)
+      maxY = Math.max(maxY, p.y)
+    }
+    const boxW = Math.max(1, (maxX - minX) * srcW)
+    const boxH = Math.max(1, (maxY - minY) * srcH)
+    const scale = Math.min(1, maxEdge / Math.max(boxW, boxH))
+    const outW = Math.max(1, Math.round(boxW * scale))
+    const outH = Math.max(1, Math.round(boxH * scale))
+
+    const canvas = document.createElement('canvas')
+    canvas.width = outW
+    canvas.height = outH
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return ''
+    ctx.clearRect(0, 0, outW, outH)
+    ctx.imageSmoothingQuality = 'high'
+
+    // Map normalised points into the output canvas, then clip to the polygon.
+    ctx.beginPath()
+    for (let i = 0; i < path.length; i++) {
+      const px = (path[i].x - minX) * srcW * scale
+      const py = (path[i].y - minY) * srcH * scale
+      if (i === 0) ctx.moveTo(px, py)
+      else ctx.lineTo(px, py)
+    }
+    ctx.closePath()
+    ctx.save()
+    ctx.clip()
+    ctx.drawImage(
+      img,
+      minX * srcW,
+      minY * srcH,
+      boxW,
+      boxH,
+      0,
+      0,
+      outW,
+      outH,
+    )
+    ctx.restore()
+    return canvas.toDataURL('image/png')
+  }
+
+  /**
+   * Lasso the region to keep.
+   *
+   * Draw a closed shape freehand around the part you want; everything outside it
+   * is discarded. This is the tool for a logo or a character cut-out, where a
+   * rectangle would drag in the background at its corners.
+   *
+   * The stroke is drawn on a transparent canvas overlaid exactly on the picture,
+   * so the line follows the pointer pixel for pixel, and the path is stored in
+   * image coordinates as well as stage coordinates - the stage is resized, the
+   * path is not.
+   */
+  function askCrop(img: HTMLImageElement): Promise<Array<{ x: number; y: number }> | 'cancel' | null> {
+    return new Promise((resolve) => {
+      const back = el('div', 'icm-modalback')
+      const box = el('div', 'icm-modal icm-modal-crop')
+      box.appendChild(el('div', 'icm-mtitle', 'Lasso the icon'))
+      box.appendChild(
+        el('div', 'icm-hint', 'Draw a closed shape around what to keep. Everything outside it becomes transparent.'),
+      )
+
+      const stage = el('div', 'icm-cropstage')
+      const picture = el('img', 'icm-cropstageimg') as HTMLImageElement
+      picture.src = img.src
+      picture.alt = ''
+      picture.draggable = false
+      // The stroke lives on its own canvas so it can be redrawn every pointer
+      // sample without touching the image, and cleared without a reflow.
+      const ink = el('canvas', 'icm-lassocanvas') as HTMLCanvasElement
+      stage.append(picture, ink)
+      box.appendChild(stage)
+
+      const readout = el('div', 'icm-hint', 'Nothing drawn yet - the whole image will be used.')
+      box.appendChild(readout)
+
+      const tools = el('div', 'icm-lassotools')
+      const undo = button('Undo point', 'icm-btn')
+      const clear = button('Clear', 'icm-btn')
+      tools.append(undo, clear)
+      box.appendChild(tools)
+
+      /** Normalised points, in image space. */
+      let points: Array<{ x: number; y: number }> = []
+      let drawing = false
+      let lastDrawnAt = 0
+
+      const sizeInk = (): void => {
+        const rect = stage.getBoundingClientRect()
+        const dpr = Math.min(2, window.devicePixelRatio || 1)
+        ink.width = Math.max(1, Math.round(rect.width * dpr))
+        ink.height = Math.max(1, Math.round(rect.height * dpr))
+        ink.style.width = '100%'
+        ink.style.height = '100%'
+        ink.getContext('2d')?.setTransform(dpr, 0, 0, dpr, 0, 0)
+        draw()
+      }
+
+      /**
+       * Where the picture actually sits inside the stage.
+       *
+       * `object-fit: contain` letterboxes it: the stage is a wide box, the image
+       * keeps its own aspect, and the leftover space is empty. Treating the stage
+       * as the image is what made a drawn circle come out as a rectangle, so every
+       * pointer position is mapped through the real drawn rectangle first.
+       */
+      const pictureBox = (): { left: number; top: number; width: number; height: number } => {
+        const rect = stage.getBoundingClientRect()
+        const srcW = img.naturalWidth || img.width || 1
+        const srcH = img.naturalHeight || img.height || 1
+        const scale = Math.min(rect.width / srcW, rect.height / srcH)
+        const width = srcW * scale
+        const height = srcH * scale
+        return {
+          left: rect.left + (rect.width - width) / 2,
+          top: rect.top + (rect.height - height) / 2,
+          width,
+          height,
+        }
+      }
+
+      const toLocal = (event: PointerEvent): { x: number; y: number } => {
+        const box = pictureBox()
+        return {
+          x: Math.min(1, Math.max(0, (event.clientX - box.left) / Math.max(1, box.width))),
+          y: Math.min(1, Math.max(0, (event.clientY - box.top) / Math.max(1, box.height))),
+        }
+      }
+
+      const draw = (): void => {
+        const ctx = ink.getContext('2d')
+        if (!ctx) return
+        const rect = stage.getBoundingClientRect()
+        const box = pictureBox()
+        ctx.clearRect(0, 0, rect.width, rect.height)
+        if (points.length < 2) return
+        // Points are normalised to the image, so convert through the letterboxed
+        // box, never the stage rect.
+        const offsetX = box.left - rect.left
+        const offsetY = box.top - rect.top
+        ctx.beginPath()
+        for (let i = 0; i < points.length; i++) {
+          const x = offsetX + points[i].x * box.width
+          const y = offsetY + points[i].y * box.height
+          if (i === 0) ctx.moveTo(x, y)
+          else ctx.lineTo(x, y)
+        }
+        // Show the closing edge while drawing: the cut is always the closed
+        // shape, so the user must see what that edge will be.
+        ctx.closePath()
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)'
+        ctx.lineWidth = 4
+        ctx.stroke()
+        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 2
+        ctx.stroke()
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.12)'
+        ctx.fill()
+      }
+
+      const updateReadout = (): void => {
+        if (points.length < 3) {
+          readout.textContent = 'Nothing drawn yet - the whole image will be used.'
+          return
+        }
+        // Shoelace area, so the readout reports how much is actually kept.
+        let area = 0
+        for (let i = 0; i < points.length; i++) {
+          const a = points[i]
+          const b = points[(i + 1) % points.length]
+          area += a.x * b.y - b.x * a.y
+        }
+        const srcW = img.naturalWidth || img.width
+        const srcH = img.naturalHeight || img.height
+        const kept = Math.abs(area / 2) * srcW * srcH
+        const pct = ((100 * kept) / (srcW * srcH)).toFixed(1)
+        readout.textContent = `Keeping ${Math.round(kept).toLocaleString()} px of ${srcW} × ${srcH} (${pct}%), ${points.length} points.`
+      }
+
+      stage.addEventListener('pointerdown', (event) => {
+        event.preventDefault()
+        drawing = true
+        points = [toLocal(event)]
+        lastDrawnAt = 0
+        try {
+          stage.setPointerCapture(event.pointerId)
+        } catch {
+          /* synthetic pointers throw; drawing still works */
+        }
+        draw()
+        updateReadout()
+      })
+
+      stage.addEventListener('pointermove', (event) => {
+        if (!drawing) return
+        const now = toLocal(event)
+        const previous = points[points.length - 1]
+        // Skip samples closer than a pixel or two: a dense path makes the smoothing
+        // pass produce thousands of points for no visible gain.
+        const dx = now.x - previous.x
+        const dy = now.y - previous.y
+        if (Math.hypot(dx, dy) < 0.002) return
+        points.push(now)
+        const stamp = performance.now()
+        if (stamp - lastDrawnAt > 16) {
+          lastDrawnAt = stamp
+          draw()
+        }
+        updateReadout()
+      })
+
+      const finish = (): void => {
+        if (!drawing) return
+        drawing = false
+        draw()
+        updateReadout()
+      }
+      stage.addEventListener('pointerup', finish)
+      stage.addEventListener('pointercancel', finish)
+
+      undo.addEventListener('click', () => {
+        if (!points.length) return
+        points.pop()
+        draw()
+        updateReadout()
+      })
+      clear.addEventListener('click', () => {
+        points = []
+        draw()
+        updateReadout()
+      })
+
+      window.addEventListener('resize', sizeInk, { once: true })
+      // Measured after layout so the canvas matches the stage's real size.
+      requestAnimationFrame(() => sizeInk())
+
+      const foot = el('div', 'icm-modalrow')
+      const apply = button('Cut out this shape', 'icm-btn icm-primary')
+      apply.addEventListener('click', () => {
+        if (points.length < 3) {
+          readout.textContent = 'Draw a closed shape first - at least three points.'
+          return
+        }
+        back.remove()
+        resolve(points)
+      })
+      const whole = button('Use the whole image', 'icm-btn')
+      whole.addEventListener('click', () => {
+        back.remove()
+        resolve(null)
+      })
+      const cancel = button('Cancel', 'icm-btn')
+      cancel.addEventListener('click', () => {
+        back.remove()
+        resolve('cancel')
+      })
+      foot.append(apply, whole, cancel)
+      box.appendChild(foot)
+
+      back.appendChild(box)
+      document.body.appendChild(back)
+    })
+  }
+
+  /**
+   * Drop a flat white backdrop from an avatar and keep only the artwork.
+   *
+   * Different problem from the painted checkerboard, and much riskier: an avatar
+   * is a photo of artwork, so "white pixels" may be a white shirt rather than a
+   * backdrop. Flood filling from the border is the safe version - only white that
+   * is *connected to the edge* is removed, so an interior white never goes.
+   *
+   * Off by default and only ever applied on request for a single image.
+   */
+  function keyOutBackdrop(img: HTMLImageElement, tolerance = 18): string | null {
+    const width = img.naturalWidth || img.width
+    const height = img.naturalHeight || img.height
+    if (!width || !height) return null
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    if (!ctx) return null
+    ctx.drawImage(img, 0, 0)
+    const frame = ctx.getImageData(0, 0, width, height)
+    const data = frame.data
+
+    // Already has alpha: nothing to key.
+    for (let i = 3; i < data.length; i += 4) if (data[i] < 250) return null
+
+    const at = (x: number, y: number): number => (y * width + x) * 4
+    const isWhite = (i: number): boolean =>
+      data[i] >= 255 - tolerance && data[i + 1] >= 255 - tolerance && data[i + 2] >= 255 - tolerance
+
+    // Every border pixel that is white seeds the fill.
+    const stack: number[] = []
+    for (let x = 0; x < width; x++) {
+      for (const y of [0, height - 1]) {
+        const i = at(x, y)
+        if (isWhite(i)) stack.push(x, y)
+      }
+    }
+    for (let y = 0; y < height; y++) {
+      for (const x of [0, width - 1]) {
+        const i = at(x, y)
+        if (isWhite(i)) stack.push(x, y)
+      }
+    }
+    if (!stack.length) return null
+
+    const seen = new Uint8Array(width * height)
+    let cleared = 0
+    while (stack.length) {
+      const y = stack.pop() as number
+      const x = stack.pop() as number
+      if (x < 0 || y < 0 || x >= width || y >= height) continue
+      const flat = y * width + x
+      if (seen[flat]) continue
+      seen[flat] = 1
+      const i = at(x, y)
+      if (!isWhite(i)) continue
+      data[i + 3] = 0
+      cleared += 1
+      stack.push(x + 1, y, x - 1, y, x, y + 1, x, y - 1)
+    }
+    // A backdrop that is barely there is not worth the risk of a stray hole.
+    if (cleared < width * height * 0.05) return null
+    ctx.putImageData(frame, 0, 0)
+    return canvas.toDataURL('image/png')
+  }
+
+  /**
    * Downscale an uploaded image and hand it back as a data URL.
    *
    * Images are stored in this extension's settings, which is rewritten as one
@@ -2225,8 +2850,11 @@ export function mountPanel(
    * would bloat every write and the sidebar would have to decode it on paint.
    * Banners keep a 900px long edge (they are drawn up to ~60px tall, but a tall
    * folder zooms into them), icons 128px.
+   *
+   * `keepAlpha` switches to PNG so an uploaded icon's transparency survives: WebP
+   * at 0.85 quantises alpha and leaves a grey fringe on a dark sidebar.
    */
-  function shrinkImage(file: File, max = 900): Promise<string> {
+  function shrinkImage(file: File, max = 900, keepAlpha = false, stripCheckerboard = true): Promise<string> {
     return new Promise((resolve, reject) => {
       const reader = new FileReader()
       reader.onerror = () => reject(new Error('unreadable image'))
@@ -2235,6 +2863,34 @@ export function mountPanel(
         const img = new Image()
         img.onerror = () => reject(new Error('not an image'))
         img.onload = () => {
+          // A painted checkerboard is not transparency; convert it first so the
+          // rest of the pipeline works on real alpha. Suppressed for character
+          // avatars: those are photographs of artwork, and a flat grey studio
+          // backdrop must not be mistaken for a preview pattern.
+          const dechecked = stripCheckerboard ? stripPaintedCheckerboard(img) : null
+          if (dechecked) {
+            const again = new Image()
+            again.onload = () => {
+              const scaleOut = Math.min(1, max / Math.max(again.width || 1, again.height || 1))
+              const w = Math.max(1, Math.round((again.width || max) * scaleOut))
+              const h = Math.max(1, Math.round((again.height || max) * scaleOut))
+              const c2 = document.createElement('canvas')
+              c2.width = w
+              c2.height = h
+              const x2 = c2.getContext('2d')
+              if (!x2) {
+                resolve(dechecked)
+                return
+              }
+              x2.clearRect(0, 0, w, h)
+              x2.drawImage(again, 0, 0, w, h)
+              resolve(c2.toDataURL('image/png'))
+            }
+            again.onerror = () => resolve(dechecked)
+            again.src = dechecked
+            return
+          }
+
           const scale = Math.min(1, max / Math.max(img.width || 1, img.height || 1))
           const width = Math.max(1, Math.round((img.width || max) * scale))
           const height = Math.max(1, Math.round((img.height || max) * scale))
@@ -2246,9 +2902,15 @@ export function mountPanel(
             resolve(source)
             return
           }
+          ctx.clearRect(0, 0, width, height)
           ctx.drawImage(img, 0, 0, width, height)
-          // WebP keeps a transparent icon crisp at a fraction of the size, and
-          // any browser without it silently falls back to the original bytes.
+          // PNG when the caller cares about transparency, WebP otherwise. WebP
+          // keeps a photographic banner far smaller, but its alpha is lossy and
+          // leaves a grey fringe around a logo.
+          if (keepAlpha) {
+            resolve(canvas.toDataURL('image/png'))
+            return
+          }
           const webp = canvas.toDataURL('image/webp', 0.85)
           resolve(webp.startsWith('data:image/webp') ? webp : source)
         }

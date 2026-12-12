@@ -178,6 +178,11 @@ export const PANEL_CSS = `
 .icm-cropline-y { top: 0; bottom: 0; width: 1px; }
 .icm-crophint { position: absolute; left: 6px; bottom: 5px; padding: 1px 6px; font-size: 10px; border-radius: 999px; background: rgba(0,0,0,.55); color: #fff; pointer-events: none; }
 .icm-mlabel { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--lumiverse-text-muted,#999); }
+.icm-modal-crop { width: min(560px, 92vw); }
+.icm-cropstage { position: relative; height: 380px; border: 1px solid var(--lumiverse-border); border-radius: var(--lumiverse-radius); overflow: hidden; background: repeating-conic-gradient(rgba(255,255,255,.08) 0% 25%, transparent 0% 50%) 0 0 / 18px 18px; cursor: crosshair; touch-action: none; user-select: none; }
+.icm-cropstageimg { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; position: absolute; inset: 0; }
+.icm-lassocanvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; cursor: crosshair; }
+.icm-lassotools { display: flex; gap: 6px; }
 .icm-logorow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .icm-sliderrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .icm-modal input[type="range"] { width: 100%; accent-color: var(--lumiverse-primary); }
